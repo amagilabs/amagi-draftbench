@@ -41,7 +41,7 @@ def test_reasoning_tokens_count_issue3():
     assert m.completion_tokens == 5
     assert m.client_tps > 0
     assert m.ttft < m.total_time
-    assert m.text == ""  # reasoning is counted but not kept as answer text
+    assert m.text == "" and m.reasoning == "xxxxx"  # counted, kept apart from the answer
 
 
 def test_reasoning_field_variant_and_content_text():
@@ -158,3 +158,15 @@ def test_client_side_tps_when_no_timings(fake_server):
     assert s.decode_source == "client"
     assert s.decode_tps and s.decode_tps > 0
     assert s.acceptance_rate is None
+
+
+def test_extra_body_is_merged(fake_server):
+    srv = fake_server()
+    stream.stream_chat(srv.url, "m", "hi", extra_body={"chat_template_kwargs": {"enable_thinking": False}})
+    assert srv.cfg.requests[0]["body"]["chat_template_kwargs"] == {"enable_thinking": False}
+
+
+def test_as_dict_drops_text_unless_asked():
+    m = stream.parse_stream(chunks({"reasoning": "r"}, {"content": "c"}), 0.0, clock=Clock())
+    assert "text" not in m.as_dict() and "reasoning" not in m.as_dict()
+    assert m.as_dict(keep_text=True)["reasoning"] == "r"

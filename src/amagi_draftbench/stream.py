@@ -41,12 +41,14 @@ class RequestMetrics:
     draft_n: int | None = None  # tokens proposed by the draft (llama.cpp timings)
     draft_accepted: int | None = None  # of those, accepted by the target
     finish_reason: str | None = None
-    text: str = ""
+    text: str = ""  # the answer (delta.content)
+    reasoning: str = ""  # thinking text (delta.reasoning_content / delta.reasoning)
 
     def as_dict(self, keep_text: bool = False) -> dict:
         d = asdict(self)
         if not keep_text:
             d.pop("text")
+            d.pop("reasoning")
         return d
 
 
@@ -123,6 +125,7 @@ def parse_stream(chunks, t_start: float, clock=time.perf_counter, prompt_id: str
     first = None
     pieces = 0
     text = []
+    thinking = []
     usage_prompt = usage_completion = 0
     timings = {}
     finish = None
@@ -144,8 +147,7 @@ def parse_stream(chunks, t_start: float, clock=time.perf_counter, prompt_id: str
                 piece = delta.get(field)
                 if piece:
                     got = True
-                    if field == "content":
-                        text.append(piece)
+                    (text if field == "content" else thinking).append(piece)
             if got:
                 if first is None:
                     first = clock()
@@ -172,13 +174,15 @@ def parse_stream(chunks, t_start: float, clock=time.perf_counter, prompt_id: str
         draft_accepted=timings.get("draft_n_accepted") if draft_n is not None else None,
         finish_reason=finish,
         text="".join(text),
+        reasoning="".join(thinking),
     )
 
 
 def stream_chat(base_url: str, model: str, prompt: str, max_tokens: int = 512, temperature: float = 0.0,
                 api_key: str | None = None, timeout: float = 600, prompt_id: str = "", seed: int | None = 42,
-                clock=time.perf_counter) -> RequestMetrics:
-    """Send one streamed chat completion and measure it."""
+                clock=time.perf_counter, extra_body: dict | None = None) -> RequestMetrics:
+    """Send one streamed chat completion and measure it. `extra_body` is merged into the request, e.g.
+    {"chat_template_kwargs": {"enable_thinking": false}} to turn thinking off on Qwen3-style models."""
     url = normalize_base_url(base_url) + "/chat/completions"
     payload = {
         "model": model,
@@ -190,6 +194,8 @@ def stream_chat(base_url: str, model: str, prompt: str, max_tokens: int = 512, t
     }
     if seed is not None:
         payload["seed"] = seed
+    if extra_body:
+        payload.update(extra_body)
     t_start = clock()
     resp = open_stream(url, payload, api_key, timeout)
     with resp:

@@ -1,25 +1,24 @@
 {
-  "name": "qwen25-72b",
-  "hardware": "your-hardware",
+  "name": "qwen25-32b",
+  "hardware": "your-gpu",
   "backend": "llamacpp",
   "model_family": "Qwen2.5",
-
   "targets": [
-    {"label": "72B Q8_0",   "path": "/path/to/models/Qwen2.5-72B-Instruct-Q8_0.gguf"},
-    {"label": "72B Q4_K_M", "path": "/path/to/models/Qwen2.5-72B-Instruct-Q4_K_M.gguf"}
+    {"label": "32B Q4_K_M", "path": "/path/to/models/Qwen2.5-32B-Instruct-Q4_K_M.gguf"}
   ],
   "drafts": [
     {"label": "0.5B Q8_0",   "path": "/path/to/models/qwen2.5-0.5b-instruct-q8_0.gguf"},
     {"label": "1.5B Q4_K_M", "path": "/path/to/models/qwen2.5-1.5b-instruct-q4_k_m.gguf"},
-    {"label": "3B Q4_K_M",   "path": "/path/to/models/qwen2.5-3b-instruct-q4_k_m.gguf"}
+    {"label": "3B Q4_K_M",   "path": "/path/to/models/qwen2.5-3b-instruct-q4_k_m.gguf"},
+    {"label": "ngram-mod",   "type": "ngram"}
   ],
   "settings": {
-    "llama_bin": "/path/to/llama-server",
-    "runs": 1,
-    "max_tokens": 1024,
+    "llama_bin": "/path/to/llama.cpp/build/bin/llama-server",
+    "runs": 2,
+    "max_tokens": 512,
     "temperature": 0.0,
+    "prompts": "all",
     "gpu_layers": 99,
-    "ctx_size": 4096,
     "port": 8080
   }
 }

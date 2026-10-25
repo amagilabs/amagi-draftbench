@@ -166,3 +166,11 @@ def test_cli_help_and_version(capsys):
 def test_cli_recommend_bad_budgets(tmp_path, capsys):
     p = write(tmp_path, ROWS)
     assert cli.main(["recommend", p, "--budgets", "x"]) == 2
+
+
+def test_cli_bench_no_think_and_extra_body(fake_server, capsys):
+    srv = fake_server()
+    assert cli.main(["bench", "--url", srv.url, "--warmup", "0", "--no-think", "--extra-body", '{"top_k": 1}']) == 0
+    body = srv.cfg.requests[0]["body"]
+    assert body["chat_template_kwargs"] == {"enable_thinking": False} and body["top_k"] == 1
+    assert cli.main(["bench", "--url", srv.url, "--extra-body", "[1]"]) == 2

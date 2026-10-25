@@ -15,6 +15,15 @@ def _prompts(args) -> dict:
     return prompts.get(args.prompts)
 
 
+def _extra_body(args) -> dict | None:
+    body = json.loads(args.extra_body) if args.extra_body else {}
+    if not isinstance(body, dict):
+        raise ValueError("--extra-body must be a JSON object")
+    if args.no_think:
+        body.setdefault("chat_template_kwargs", {})["enable_thinking"] = False
+    return body or None
+
+
 def cmd_bench(args) -> int:
     chosen = _prompts(args)
     targets = [("server", args.url)]
@@ -27,7 +36,7 @@ def cmd_bench(args) -> int:
         print(f"\n{label}: {base}  model={model}")
         summary = bench.run_bench(label, base, model, chosen, runs=args.runs, max_tokens=args.max_tokens,
                                   temperature=args.temperature, api_key=args.api_key, warmup=args.warmup,
-                                  timeout=args.timeout)
+                                  timeout=args.timeout, extra_body=_extra_body(args))
         print(summary.table())
         results[label] = summary
     out = {k: v.summary() for k, v in results.items()}
@@ -195,6 +204,9 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--warmup", type=int, default=1, help="unscored warm-up requests (default 1)")
     b.add_argument("--timeout", type=float, default=600)
     b.add_argument("--api-key", default=os.environ.get("DRAFTBENCH_API_KEY"), help="bearer token if the server needs one (env DRAFTBENCH_API_KEY)")
+    b.add_argument("--no-think", action="store_true", help="ask Qwen3-style models not to think "
+                   "(chat_template_kwargs.enable_thinking=false)")
+    b.add_argument("--extra-body", help="JSON merged into every request body")
     b.add_argument("--json", help="also save the numbers to this file")
     b.set_defaults(func=cmd_bench)
 

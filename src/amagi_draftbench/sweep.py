@@ -70,6 +70,8 @@ def validate_config(cfg: dict, where: str = "config") -> dict:
     backend = cfg.get("backend", "llamacpp")
     if str(backend).replace("-", "").replace("_", "").lower() not in ("llamacpp", "llama", "vllm", "command"):
         raise ConfigError(f"{where}: backend {backend!r} is not llamacpp, vllm or command")
+    if not isinstance(settings.get("extra_body", {}), dict):
+        raise ConfigError(f"{where}: settings.extra_body must be an object")
     try:
         prompt_sets.get(settings.get("prompts", "all"))
     except ValueError as e:
@@ -197,13 +199,15 @@ def run_one(cfg: dict, target: dict, draft: servers.Draft, port: int, sampler=No
         if settings.get("warmup", 1):
             with open(os.devnull, "w") as sink:
                 bench.run_bench("warmup", srv.base_url, model, dict(list(prompts.items())[:1]), runs=1,
-                                max_tokens=32, temperature=float(settings.get("temperature", 0.0)), out=sink)
+                                max_tokens=32, temperature=float(settings.get("temperature", 0.0)), out=sink,
+                                extra_body=settings.get("extra_body"))
         t0 = time.time()
         summary = bench.run_bench(row["target"] + (f" + {row['draft']}" if row["draft"] else " baseline"),
                                   srv.base_url, model, prompts, runs=runs,
                                   max_tokens=int(settings.get("max_tokens", 512)),
                                   temperature=float(settings.get("temperature", 0.0)),
-                                  timeout=float(settings.get("request_timeout", 600)), out=out)
+                                  timeout=float(settings.get("request_timeout", 600)), out=out,
+                                  extra_body=settings.get("extra_body"))
         t1 = time.time()
         stats = summary.summary()
         if isinstance(srv, servers.VLLMServer) and draft.kind != "none":
@@ -228,7 +232,7 @@ def run_one(cfg: dict, target: dict, draft: servers.Draft, port: int, sampler=No
         reps[m.prompt_id] = reps.get(m.prompt_id, 0) + 1
         d = m.as_dict()
         d["rep"] = reps[m.prompt_id]
-        d["text_hash"] = text_hash(m.text)
+        d["text_hash"] = text_hash(m.reasoning + m.text)
         for k in ("ttft", "total_time", "client_tps", "server_tps", "predicted_ms"):
             if isinstance(d.get(k), float):
                 d[k] = round(d[k], 3)

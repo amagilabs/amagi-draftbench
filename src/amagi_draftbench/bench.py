@@ -104,7 +104,7 @@ def _r(v, nd):
 
 def run_bench(label: str, base_url: str, model: str, prompts: dict, runs: int = 1, max_tokens: int = 512,
               temperature: float = 0.0, api_key: str | None = None, warmup: int = 0, timeout: float = 600,
-              out=None, keep_text: bool = True) -> RunSummary:
+              out=None, keep_text: bool = True, extra_body: dict | None = None) -> RunSummary:
     """Send every prompt `runs` times (after `warmup` unscored requests) and collect metrics."""
     out = sys.stdout if out is None else out
     summary = RunSummary(label=label)
@@ -113,7 +113,8 @@ def run_bench(label: str, base_url: str, model: str, prompts: dict, runs: int = 
         for _ in range(warmup):
             try:
                 stream.stream_chat(base_url, model, items[0][1], max_tokens=min(max_tokens, 32),
-                                   temperature=temperature, api_key=api_key, timeout=timeout)
+                                   temperature=temperature, api_key=api_key, timeout=timeout,
+                                   extra_body=extra_body)
             except Exception:  # noqa: BLE001 - a failed warm-up shows up again in the scored requests
                 pass
     total = runs * len(items)
@@ -125,7 +126,7 @@ def run_bench(label: str, base_url: str, model: str, prompts: dict, runs: int = 
             out.flush()
             try:
                 m = stream.stream_chat(base_url, model, text, max_tokens=max_tokens, temperature=temperature,
-                                       api_key=api_key, timeout=timeout, prompt_id=pid)
+                                       api_key=api_key, timeout=timeout, prompt_id=pid, extra_body=extra_body)
             except stream.ServerError as e:
                 summary.errors.append(str(e))
                 out.write(f"ERROR {e}\n")
@@ -135,7 +136,7 @@ def run_bench(label: str, base_url: str, model: str, prompts: dict, runs: int = 
                 out.write(f"ERROR connection: {e}\n")
                 continue
             if not keep_text:
-                m.text = ""
+                m.text = m.reasoning = ""
             summary.metrics.append(m)
             rate = m.server_tps if m.server_tps else m.client_tps
             extra = ""

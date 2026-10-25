@@ -1,0 +1,19 @@
+{
+  "name": "qwen25-7b-mlx",
+  "hardware": "apple-silicon",
+  "backend": "command",
+  "targets": [
+    {"label": "7B 4bit", "path": "mlx-community/Qwen2.5-7B-Instruct-4bit"}
+  ],
+  "drafts": [
+    {"label": "0.5B 4bit", "path": "mlx-community/Qwen2.5-0.5B-Instruct-4bit"}
+  ],
+  "settings": {
+    "server_cmd": "mlx_lm.server --model {target} --host {host} --port {port}",
+    "server_cmd_draft": "mlx_lm.server --model {target} --draft-model {draft} --host {host} --port {port}",
+    "runs": 2,
+    "max_tokens": 512,
+    "prompts": "all",
+    "port": 8080
+  }
+}

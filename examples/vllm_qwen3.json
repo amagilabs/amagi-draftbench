@@ -1,0 +1,21 @@
+{
+  "name": "qwen3-8b-vllm",
+  "hardware": "your-gpu",
+  "backend": "vllm",
+  "targets": [
+    {"label": "Qwen3-8B", "model": "Qwen/Qwen3-8B"}
+  ],
+  "drafts": [
+    {"label": "Qwen3-0.6B", "path": "Qwen/Qwen3-0.6B", "n_max": 4},
+    {"label": "ngram", "type": "ngram", "n_max": 4}
+  ],
+  "settings": {
+    "runs": 2,
+    "max_tokens": 512,
+    "ctx_size": 4096,
+    "prompts": "all",
+    "extra_body": {"chat_template_kwargs": {"enable_thinking": false}},
+    "extra_args": ["--gpu-memory-utilization", "0.85"],
+    "load_timeout": 900
+  }
+}

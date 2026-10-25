@@ -1,0 +1,21 @@
+{
+  "name": "qwen3-27b",
+  "hardware": "your-gpu",
+  "backend": "llamacpp",
+  "model_family": "Qwen3",
+  "targets": [
+    {"label": "27B Q4_K_M", "path": "/path/to/models/Qwen3-27B-Q4_K_M.gguf"}
+  ],
+  "drafts": [
+    {"label": "0.8B Q8_0", "path": "/path/to/models/Qwen3-0.8B-Q8_0.gguf"},
+    {"label": "2B Q4_K_M", "path": "/path/to/models/Qwen3-2B-Q4_K_M.gguf", "n_max": 6},
+    {"label": "ngram-mod", "type": "ngram"}
+  ],
+  "settings": {
+    "runs": 2,
+    "max_tokens": 512,
+    "prompts": "all",
+    "extra_body": {"chat_template_kwargs": {"enable_thinking": false}},
+    "extra_args": ["--jinja", "-fa", "on"]
+  }
+}
