@@ -107,10 +107,11 @@ def _r(v, nd):
 def run_bench(label: str, base_url: str, model: str, prompts: dict, runs: int = 1, max_tokens: int = 512,
               temperature: float = 0.0, api_key: str | None = None, warmup: int = 0, timeout: float = 600,
               out=None, keep_text: bool = True, extra_body: dict | None = None,
-              before_request=None) -> RunSummary:
+              before_request=None, index_offset: int = 0, total: int | None = None) -> RunSummary:
     """Send every prompt `runs` times (after `warmup` unscored requests) and collect metrics.
 
     `before_request()` runs before each scored request (the sweep uses it to let a hot card cool down).
+    `index_offset` and `total` only change the "request i/N" progress text, for callers that split a run up.
     """
     out = sys.stdout if out is None else out
     summary = RunSummary(label=label)
@@ -123,8 +124,8 @@ def run_bench(label: str, base_url: str, model: str, prompts: dict, runs: int = 
                                    extra_body=extra_body)
             except Exception:  # noqa: BLE001 - a failed warm-up shows up again in the scored requests
                 pass
-    total = runs * len(items)
-    idx = 0
+    total = total or runs * len(items)
+    idx = index_offset
     for _ in range(runs):
         for pid, text in items:
             idx += 1

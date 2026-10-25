@@ -45,7 +45,8 @@ off with `"extra_body": {"chat_template_kwargs": {"enable_thinking": false}}` in
 Power and temperature: `sweep` samples `nvidia-smi` for watts and VRAM (`--smi "ssh box
 nvidia-smi"` for a remote GPU, `--no-power` to skip). `--temp-cmd` runs a command that prints a
 temperature (for example a GDDR6X junction reader) and the sweep stops at `--abort-mem` /
-`--abort-core` degrees.
+`--abort-core` degrees. `--cool-at 92 --cool-to 82` waits before a request until a hot card has
+cooled; that wait is not counted in tok/J.
 
 Exit codes: 0 ok, 1 a server returned no successful requests, 2 config or usage error, 3 stopped
 for temperature, 130 interrupted.
@@ -70,5 +71,10 @@ for temperature, 130 interrupted.
   numbers from one GPU, backend or model to another.
 - Speculative decoding helps most when the target is memory-bandwidth bound (dense models that
   barely fit). On fast MoE targets a draft can make decode slower; say so when the data shows it.
+- llama-server keeps one n-gram table for its whole life, shared by every request. Sending the
+  same prompt twice to one server makes n-gram drafting look several times faster than it is.
+  `sweep` restarts the server before every scored n-gram request (turn off with
+  `"ngram_cold": false`). With `bench --runs 2` against an n-gram server, only the first pass
+  counts; restart the server between passes.
 - A sweep loads multi-GB models onto the GPU. Check nothing else is using the GPU first.
 - Do not put API keys in config files; use `--api-key` or `DRAFTBENCH_API_KEY`.

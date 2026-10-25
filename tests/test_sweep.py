@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from amagi_draftbench import power, servers, sweep
+from amagi_draftbench import power, prompts, servers, sweep
 from conftest import free_port
 
 
@@ -211,3 +211,30 @@ def test_too_hot_mid_run_stops_and_saves_nothing(tmp_path, fake_llama_bin, monke
     text = out.getvalue()
     assert "stopped: memory 107 C >= 106 C" in text and "Nothing from this run was saved" in text
     assert "request 3/3" not in text and "[2/3]" not in text
+
+
+def test_ngram_gets_a_fresh_server_per_request(tmp_path, fake_llama_bin, monkeypatch):
+    cfg = make_cfg(tmp_path, fake_llama_bin, drafts=[{"label": "NG", "type": "ngram"}])
+    cfg["settings"]["runs"] = 2
+    starts = []
+    real_start = servers.LlamaServer.start
+
+    def counting_start(self):
+        starts.append(self.draft.kind)
+        return real_start(self)
+
+    monkeypatch.setattr(servers.LlamaServer, "start", counting_start)
+    out = io.StringIO()
+    rows = sweep.run_sweep(cfg, str(tmp_path / "r.json"), out=out, pause=0)
+    n = len(prompts.get(cfg["settings"]["prompts"]))
+    assert starts.count("none") == 1  # baseline: one server for every request
+    assert starts.count("ngram") == 2 * n  # n-gram: one server per scored request
+    ng = next(r for r in rows if r["draft_kind"] == "ngram")
+    assert ng["ngram_cold"] is True and len(ng["requests"]) == 2 * n
+    assert [q["rep"] for q in ng["requests"]] == [1] * n + [2] * n
+    assert f"request {2 * n}/{2 * n}" in out.getvalue()
+
+    cfg["settings"]["ngram_cold"] = False
+    starts.clear()
+    sweep.run_sweep(cfg, str(tmp_path / "r2.json"), out=io.StringIO(), pause=0)
+    assert starts.count("ngram") == 1

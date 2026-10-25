@@ -6,6 +6,9 @@ n-gram / prompt-lookup drafting (no draft model at all) earns its keep, so it ge
 """
 from __future__ import annotations
 
+# Unscored warm-up request. Kept unrelated to the scored prompts so it cannot seed an n-gram table with their text.
+WARMUP = "Reply with one word: ready."
+
 DEFAULT = {
     "code": (
         "Write a Python class for a binary search tree with insert, delete, search, and in-order traversal "

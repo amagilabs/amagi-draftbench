@@ -182,63 +182,86 @@ def run_one(cfg: dict, target: dict, draft: servers.Draft, port: int, sampler=No
     if draft.kind == "ngram":
         row["spec_type"] = draft.spec_type or ("ngram-mod" if isinstance(srv, servers.LlamaServer) else "ngram")
     idle = sampler.samples[-1][2] if sampler and sampler.samples else None
-    cmd = srv.build_cmd()
-    out.write(f"  $ {servers.describe(cmd)}\n")
-    t_start = time.time()
-    srv.start()
-    try:
-        if not srv.wait_ready(timeout=float(settings.get("load_timeout", 600))):
-            tail = srv.log_tail()
-            out.write("  ERROR: server did not become ready\n")
-            row.update({"error": "server did not become ready", "log_tail": tail[-800:]})
-            return row
-        model = bench.pick_model(srv.base_url, settings.get("model"))
-        before = srv.metrics_text() if isinstance(srv, servers.VLLMServer) else ""
-        prompts = prompt_sets.get(settings.get("prompts", "all"))
-        runs = int(settings.get("runs", 1))
-        if settings.get("warmup", 1):
-            with open(os.devnull, "w") as sink:
-                bench.run_bench("warmup", srv.base_url, model, dict(list(prompts.items())[:1]), runs=1,
-                                max_tokens=32, temperature=float(settings.get("temperature", 0.0)), out=sink,
-                                extra_body=settings.get("extra_body"))
-        cooled = []
-        cool_hook = None
-        if sampler is not None:
-            to = cool_to if cool_to is not None else (cool_at or 0) - 8
+    out.write(f"  $ {servers.describe(srv.build_cmd())}\n")
+    prompts = prompt_sets.get(settings.get("prompts", "all"))
+    runs = int(settings.get("runs", 1))
+    # llama.cpp keeps one n-gram table for the life of the server, shared by every request, so a repeated prompt
+    # finds its own earlier answer there and looks several times faster. N-gram runs get a fresh server for every
+    # scored request unless the config sets "ngram_cold": false.
+    cold = draft.kind == "ngram" and settings.get("ngram_cold", True)
+    if cold:
+        batches = [({pid: text}, 1) for _ in range(runs) for pid, text in prompts.items()]
+        row["ngram_cold"] = True
+    else:
+        batches = [(prompts, runs)]
+    label = row["target"] + (f" + {row['draft']}" if row["draft"] else " baseline")
+    summary = bench.RunSummary(label=label)
+    cooled = []
+    cool_hook = None
+    if sampler is not None:
+        to = cool_to if cool_to is not None else (cool_at or 0) - 8
 
-            def cool_hook():
-                if sampler.too_hot:
-                    raise power.TooHot(sampler.too_hot)
-                if cool_at:
-                    cooled.append(sampler.wait_cool(cool_at, to, out=out))
-        t0 = time.time()
+        def cool_hook():
+            if sampler.too_hot:
+                raise power.TooHot(sampler.too_hot)
+            if cool_at:
+                cooled.append(sampler.wait_cool(cool_at, to, out=out))
+    spec_d = spec_a = 0
+    logs = []
+    total = runs * len(prompts)
+    t_start = time.time()
+    for bp, br in batches:
+        if srv is None:
+            srv = servers.make_server(cfg.get("backend", "llamacpp"), target, draft, settings, port, log_file)
+        srv.start()
         try:
-            summary = bench.run_bench(row["target"] + (f" + {row['draft']}" if row["draft"] else " baseline"),
-                                      srv.base_url, model, prompts, runs=runs,
-                                      max_tokens=int(settings.get("max_tokens", 512)),
-                                      temperature=float(settings.get("temperature", 0.0)),
-                                      timeout=float(settings.get("request_timeout", 600)), out=out,
-                                      extra_body=settings.get("extra_body"), before_request=cool_hook)
-        except power.TooHot as e:
-            row["error"] = f"stopped: {e}"
-            return row
-        if sampler is not None and sampler.too_hot:  # crossed during the last request
-            row["error"] = f"stopped: {sampler.too_hot}"
-            return row
-        t1 = time.time()
-        stats = summary.summary()
-        if isinstance(srv, servers.VLLMServer) and draft.kind != "none":
-            after = srv.metrics_text()
-            d0, a0 = servers.vllm_spec_counts(before)
-            d1, a1 = servers.vllm_spec_counts(after)
-            if d1 is not None and a1 is not None and (d1 - (d0 or 0)) > 0:
-                stats["draft_n"] = int(d1 - (d0 or 0))
-                stats["draft_accepted"] = int(a1 - (a0 or 0))
-                stats["acceptance_rate"] = round(stats["draft_accepted"] / stats["draft_n"], 4)
-    finally:
-        srv.stop()
+            if not srv.wait_ready(timeout=float(settings.get("load_timeout", 600))):
+                tail = srv.log_tail()
+                out.write("  ERROR: server did not become ready\n")
+                row.update({"error": "server did not become ready", "log_tail": tail[-800:]})
+                return row
+            model = bench.pick_model(srv.base_url, settings.get("model"))
+            before = srv.metrics_text() if isinstance(srv, servers.VLLMServer) else ""
+            if settings.get("warmup", 1):
+                with open(os.devnull, "w") as sink:
+                    bench.run_bench("warmup", srv.base_url, model, {"warmup": prompt_sets.WARMUP}, runs=1,
+                                    max_tokens=32, temperature=float(settings.get("temperature", 0.0)), out=sink,
+                                    extra_body=settings.get("extra_body"))
+            try:
+                part = bench.run_bench(label, srv.base_url, model, bp, runs=br,
+                                       max_tokens=int(settings.get("max_tokens", 512)),
+                                       temperature=float(settings.get("temperature", 0.0)),
+                                       timeout=float(settings.get("request_timeout", 600)), out=out,
+                                       extra_body=settings.get("extra_body"), before_request=cool_hook,
+                                       index_offset=len(summary.metrics) + len(summary.errors), total=total)
+            except power.TooHot as e:
+                row["error"] = f"stopped: {e}"
+                return row
+            if sampler is not None and sampler.too_hot:  # crossed during the last request
+                row["error"] = f"stopped: {sampler.too_hot}"
+                return row
+            if isinstance(srv, servers.VLLMServer) and draft.kind != "none":
+                d0, a0 = servers.vllm_spec_counts(before)
+                d1, a1 = servers.vllm_spec_counts(srv.metrics_text())
+                if d1 is not None and a1 is not None:
+                    spec_d += d1 - (d0 or 0)
+                    spec_a += a1 - (a0 or 0)
+        finally:
+            srv.stop()
+            logs.append(srv.log_tail(200000))
+            if cold:
+                srv = None
+        summary.metrics += part.metrics
+        summary.errors += part.errors
+        summary.windows += part.windows
+    t1 = time.time()
+    stats = summary.summary()
+    if spec_d > 0:
+        stats["draft_n"] = int(spec_d)
+        stats["draft_accepted"] = int(spec_a)
+        stats["acceptance_rate"] = round(spec_a / spec_d, 4)
     if draft.kind != "none" and stats.get("acceptance_rate") is None:
-        rate = servers.acceptance_from_log(srv.log_tail(200000))
+        rate = servers.acceptance_from_log("\n".join(logs))
         if rate is not None:
             stats["acceptance_rate"] = round(rate, 4)
             stats["acceptance_source"] = "server log"
