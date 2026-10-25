@@ -175,6 +175,12 @@ def test_cli_init_config(tmp_path, capsys):
     assert '"targets"' in capsys.readouterr().out
 
 
+def test_cli_init_config_creates_the_folder(tmp_path):
+    out = tmp_path / "configs" / "c.json"
+    assert cli.main(["init-config", "-o", str(out)]) == 0
+    assert json.loads(out.read_text())["targets"]
+
+
 def test_cli_find_server(fake_llama_bin, capsys, tmp_path):
     assert cli.main(["find-server", str(tmp_path / "nope")]) == 1
 

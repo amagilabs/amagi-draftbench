@@ -323,6 +323,10 @@ def run_sweep(cfg: dict, results_path: str, sampler=None, out=None, dry_run: boo
         name = f"{key[0]} + {key[1]}" if key[1] else f"{key[0]} (baseline)"
         if dry_run:
             srv = servers.make_server(cfg.get("backend", "llamacpp"), target, draft, settings, port, None)
+            if getattr(srv, "bin", None) == []:  # no llama-server here, so its flags can't be checked
+                out.write(f"[{i}/{len(steps)}] {name}\n  ! llama-server not found: put it on PATH or set "
+                          f"settings.llama_bin to see the command\n")
+                continue
             try:
                 out.write(f"[{i}/{len(steps)}] {name}\n  $ {servers.describe(srv.build_cmd())}\n")
             except ValueError as e:

@@ -90,6 +90,15 @@ def test_dry_run_prints_commands(tmp_path, fake_llama_bin):
     assert not (tmp_path / "r.json").exists()
 
 
+def test_dry_run_says_when_llama_server_is_missing(tmp_path, fake_llama_bin, monkeypatch):
+    cfg = make_cfg(tmp_path, fake_llama_bin)
+    cfg["settings"].pop("llama_bin")
+    monkeypatch.setattr(servers, "find_llama_server", lambda: None)
+    out = io.StringIO()
+    sweep.run_sweep(cfg, str(tmp_path / "r.json"), out=out, dry_run=True)
+    assert out.getvalue().count("llama-server not found: put it on PATH") == 3
+
+
 def test_full_sweep_with_fake_server_and_power(tmp_path, fake_llama_bin, fake_smi):
     cfg = make_cfg(tmp_path, fake_llama_bin)
     res = tmp_path / "results.json"

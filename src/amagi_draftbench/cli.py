@@ -180,6 +180,7 @@ def cmd_init_config(args) -> int:
         if os.path.exists(args.out) and not args.force:
             print(f"{args.out} exists; pass --force to overwrite")
             return 1
+        os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
         with open(args.out, "w", encoding="utf-8") as f:
             f.write(text)
         print(f"Wrote {args.out}")
