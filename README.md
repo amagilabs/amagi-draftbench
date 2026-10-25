@@ -89,7 +89,7 @@ One RTX 3090 (24 GB, power limit 300 W), llama.cpp build 11753 with flash attent
 | Gemma-4-26B-A4B Q4_K_M | Gemma-4-E2B Q4_K_M | 92.2 | 0.75x | 71% | 0.34 | 262 | 18.2 | 1/10 |
 | Gemma-4-26B-A4B Q4_K_M | ngram-mod | 122.9 | 1.00x | 35% | 0.45 | 266 | 16.6 | 8/10 |
 
-**Is a draft model a free 50-80% speedup on a 3090?** In these runs, only for the dense 32B.
+**A draft model gave a 50-80% speedup on this 3090 only for the dense 32B.**
 
 - **Qwen2.5-32B Q4_K_M:** a Qwen2.5-0.5B Q8_0 draft took it from 37.0 to 62.8 tok/s (1.70x), and 1.5B Q4_K_M did 1.69x. The 3B draft got a similar share of tokens accepted but costs more to run, so it landed at 1.48x. Energy per token improved along with speed, from 0.14 to 0.24 tok/J.
 - **Qwen2.5-7B Q4_K_M:** the same 0.5B draft gave 1.21x. The 7B already runs at 141 tok/s on its own, and the draft's own cost is a bigger share of each step.
@@ -97,7 +97,7 @@ One RTX 3090 (24 GB, power limit 300 W), llama.cpp build 11753 with flash attent
 - **Gemma-4-26B-A4B (MoE):** the Gemma-4-E2B draft made it slower, 122.3 down to 92.2 tok/s (0.75x). This MoE only reads about 4B parameters per token, so it is already fast, and running the draft costs more than it saves.
 - **n-gram drafting** (`ngram-mod`, no draft model, no extra VRAM) gave 1.11x to 1.18x on the Qwen targets and 1.00x on Gemma. All of the gain came from the two edit prompts, where the reply copies most of the prompt: 1.5x to 2.0x there, and 1.0x on fresh code, JSON and lists.
 
-The per-prompt view for the 32B shows where each draft earns its keep:
+The per-prompt view for the 32B shows which kinds of reply each draft speeds up:
 
 #### qwen25-32b: tok/s per prompt
 
@@ -126,7 +126,7 @@ n-gram drafting only pays off when the reply repeats text from the prompt (edits
 
 ## FAQ: the six open draftbench issues
 
-**#1, GGUF vs MLX.** amagi-draftbench has a `command` backend that runs any server from a shell line, so `mlx_lm.server --draft-model` works through it ([`examples/mlx_command.json`](examples/mlx_command.json)). I have no Apple Silicon results to show, so this README makes no GGUF vs MLX claim.
+**#1, GGUF vs MLX.** amagi-draftbench has a `command` backend that runs any server from a shell line, so `mlx_lm.server --draft-model` works through it ([`examples/mlx_command.json`](examples/mlx_command.json)). I have no Apple Silicon results, so there is no GGUF vs MLX comparison here yet.
 
 **#2, how do I run a single benchmark?** `amagi-draftbench bench --url ...` against a server you started. See [Usage](#usage).
 
@@ -145,7 +145,7 @@ n-gram drafting only pays off when the reply repeats text from the prompt (edits
 - **tok/J** is generated tokens divided by GPU energy, a trapezoid integral of `nvidia-smi` power readings taken every 200 ms during each request. Time spent cooling down between requests does not count.
 - **VRAM GiB** is peak `memory.used` during the run minus the idle reading before the server started.
 - **Same output** counts responses whose text hash matches the run without a draft. At temperature 0 a draft should not change the text in theory. In practice the target sees a batch of tokens during verification instead of one at a time, and the floating-point math changes enough to flip a token now and then. Once one token differs, the rest of the reply goes its own way.
-- **N-gram runs start a fresh server for every scored request.** llama-server keeps one n-gram table for the life of the process, shared by every request. In the first sweep each prompt ran twice on one server, and the second pass found its own first answer in the table: the 7B ran edit_text at 1442 tok/s on the second pass against 277 on the first. Those files are in [`results/rtx3090-ngram-warm-table/`](results/rtx3090-ngram-warm-table/). In a long chat or agent session the table does carry over, so repeated content gets that boost for real. A benchmark should not count it, so it doesn't.
+- **N-gram runs start a fresh server for every scored request.** llama-server keeps one n-gram table for the life of the process, shared by every request. In the first sweep each prompt ran twice on one server, and the second pass found its own first answer in the table: the 7B ran edit_text at 1442 tok/s on the second pass against 277 on the first. Those files are in [`results/rtx3090-ngram-warm-table/`](results/rtx3090-ngram-warm-table/). In a long chat or agent session the table does carry over, so repeated content gets that boost for real. A benchmark of one request should not count it, so the sweep doesn't.
 
 Hot cards: `--temp-cmd` reads memory temperature (for example a GDDR6X junction reader), `--abort-mem`/`--abort-core` stop the sweep and discard the run in progress, and `--cool-at 92 --cool-to 82` makes it wait before a request until the card cools down. A dense 32B pushed this RTX 3090's memory to 108 C within one 512-token request, which is why the 27B and 32B configs use 256 tokens.
 
