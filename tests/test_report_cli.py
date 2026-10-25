@@ -174,3 +174,18 @@ def test_cli_bench_no_think_and_extra_body(fake_server, capsys):
     body = srv.cfg.requests[0]["body"]
     assert body["chat_template_kwargs"] == {"enable_thinking": False} and body["top_k"] == 1
     assert cli.main(["bench", "--url", srv.url, "--extra-body", "[1]"]) == 2
+
+
+def test_by_prompt_table(tmp_path):
+    rows = [
+        {"target": "7B", "draft": None, "decode_tps": 100.0, "requests": [
+            {"prompt_id": "code", "server_tps": 100.0}, {"prompt_id": "edit", "server_tps": 100.0}]},
+        {"target": "7B", "draft": "ngram", "decode_tps": 300.0, "requests": [
+            {"prompt_id": "code", "server_tps": 98.0}, {"prompt_id": "edit", "server_tps": 500.0},
+            {"prompt_id": "edit", "server_tps": 700.0}]},
+    ]
+    md = report.by_prompt(report.load([write(tmp_path, rows)]))
+    assert "| Target | Draft | code | edit |" in md
+    assert "| 7B | ngram | 98 (1.0x) | 600 (6.0x) |" in md
+    assert "| 7B | none (baseline) | 100 | 100 |" in md
+    assert cli.main(["report", write(tmp_path, rows, name="b.json"), "--by-prompt"]) == 0

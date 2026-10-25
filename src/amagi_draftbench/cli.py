@@ -116,6 +116,8 @@ def cmd_report(args) -> int:
         return 2
     data = report.load(paths)
     md = report.markdown(data)
+    if args.by_prompt:
+        md += "\n" + report.by_prompt(data)
     print(md)
     if args.md:
         with open(args.md, "w", encoding="utf-8") as f:
@@ -233,6 +235,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("results", nargs="+", help="result JSON files or folders")
     r.add_argument("--md", help="save the Markdown here")
     r.add_argument("--html", help="save an HTML chart here")
+    r.add_argument("--by-prompt", action="store_true", help="add a tok/s-per-prompt table")
     r.set_defaults(func=cmd_report)
 
     rc = sub.add_parser("recommend", help="best draft per VRAM budget, from measured results")

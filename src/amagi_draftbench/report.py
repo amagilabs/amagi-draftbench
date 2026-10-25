@@ -92,6 +92,54 @@ def markdown(dataset: list) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
+def by_prompt(dataset: list) -> str:
+    """Decode tok/s per prompt (mean over repeats), one table per results file. Shows where a draft helps:
+    ngram drafting is fast on edits that repeat the input and does little on fresh text."""
+    lines = []
+    for d in dataset:
+        rows = [r for r in d["rows"] if r.get("requests")]
+        if not rows:
+            continue
+        pids = []
+        for r in rows:
+            for q in r["requests"]:
+                if q.get("prompt_id") not in pids:
+                    pids.append(q.get("prompt_id"))
+        base = {}
+        for r in rows:
+            if r.get("draft") is None:
+                base[r["target"]] = _per_prompt(r)
+        m = d["meta"]
+        lines.append(f"### {m.get('name', m['file'])}: tok/s per prompt")
+        lines.append("")
+        lines.append("| Target | Draft | " + " | ".join(str(p) for p in pids) + " |")
+        lines.append("|" + "|".join(["---"] * (len(pids) + 2)) + "|")
+        for r in rows:
+            per = _per_prompt(r)
+            b = base.get(r["target"], {})
+            cells = []
+            for p in pids:
+                v = per.get(p)
+                if v is None:
+                    cells.append("-")
+                elif r.get("draft") is not None and b.get(p):
+                    cells.append(f"{v:.0f} ({v / b[p]:.1f}x)")
+                else:
+                    cells.append(f"{v:.0f}")
+            lines.append(f"| {r['target']} | {r.get('draft') or 'none (baseline)'} | " + " | ".join(cells) + " |")
+        lines.append("")
+    return "\n".join(lines).rstrip() + "\n" if lines else ""
+
+
+def _per_prompt(r: dict) -> dict:
+    vals = {}
+    for q in r.get("requests", []):
+        v = q.get("server_tps") or q.get("client_tps")
+        if v:
+            vals.setdefault(q.get("prompt_id"), []).append(v)
+    return {k: sum(v) / len(v) for k, v in vals.items()}
+
+
 def recommend(dataset: list, budgets=DEFAULT_BUDGETS) -> list:
     """For each VRAM budget and target: the fastest measured config that fits, or None.
 
