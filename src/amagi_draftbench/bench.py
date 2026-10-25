@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import statistics
 import sys
+import time
 from dataclasses import dataclass, field
 
 from . import stream
@@ -17,6 +18,7 @@ class RunSummary:
     label: str
     metrics: list = field(default_factory=list)  # RequestMetrics
     errors: list = field(default_factory=list)  # str
+    windows: list = field(default_factory=list)  # (wall start, wall end) of each successful request
 
     def values(self, key: str) -> list:
         return [getattr(m, key) for m in self.metrics if getattr(m, key) is not None]
@@ -104,8 +106,12 @@ def _r(v, nd):
 
 def run_bench(label: str, base_url: str, model: str, prompts: dict, runs: int = 1, max_tokens: int = 512,
               temperature: float = 0.0, api_key: str | None = None, warmup: int = 0, timeout: float = 600,
-              out=None, keep_text: bool = True, extra_body: dict | None = None) -> RunSummary:
-    """Send every prompt `runs` times (after `warmup` unscored requests) and collect metrics."""
+              out=None, keep_text: bool = True, extra_body: dict | None = None,
+              before_request=None) -> RunSummary:
+    """Send every prompt `runs` times (after `warmup` unscored requests) and collect metrics.
+
+    `before_request()` runs before each scored request (the sweep uses it to let a hot card cool down).
+    """
     out = sys.stdout if out is None else out
     summary = RunSummary(label=label)
     items = list(prompts.items())
@@ -122,8 +128,11 @@ def run_bench(label: str, base_url: str, model: str, prompts: dict, runs: int = 
     for _ in range(runs):
         for pid, text in items:
             idx += 1
+            if before_request is not None:
+                before_request()
             out.write(f"  [{label}] request {idx}/{total} ({pid}) ... ")
             out.flush()
+            w0 = time.time()
             try:
                 m = stream.stream_chat(base_url, model, text, max_tokens=max_tokens, temperature=temperature,
                                        api_key=api_key, timeout=timeout, prompt_id=pid, extra_body=extra_body)
@@ -138,6 +147,7 @@ def run_bench(label: str, base_url: str, model: str, prompts: dict, runs: int = 
             if not keep_text:
                 m.text = m.reasoning = ""
             summary.metrics.append(m)
+            summary.windows.append((w0, time.time()))
             rate = m.server_tps if m.server_tps else m.client_tps
             extra = ""
             if m.draft_n:

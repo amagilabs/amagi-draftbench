@@ -129,6 +129,33 @@ class GpuSampler:
         if self.abort_mem_c and c >= self.abort_mem_c and not self.too_hot:
             self.too_hot = f"memory {c:.0f} C >= {self.abort_mem_c:.0f} C"
 
+    def latest_temps(self):
+        """(core C, memory C) from the newest readings, None where there is no reading."""
+        core = self.samples[-1][3] if self.samples else None
+        mem = self.temps[-1][1] if self.temps else None
+        return core, mem
+
+    def wait_cool(self, cool_at: float, cool_to: float, out=None, max_wait: float = 900, poll: float = 2.0,
+                  sleep=time.sleep) -> float:
+        """If the memory (or core) temperature is at or above `cool_at`, wait until both are at or below
+        `cool_to`. Returns the seconds spent waiting. Gives up after `max_wait`."""
+        def hot(limit):
+            return any(c is not None and c >= limit for c in self.latest_temps())
+
+        if not hot(cool_at):
+            return 0.0
+        core, mem = self.latest_temps()
+        if out is not None:
+            out.write(f"\n  cooling down (core {core} C, memory {mem} C) to {cool_to:g} C ... ")
+            out.flush()
+        waited = 0.0
+        while waited < max_wait and any(c is not None and c > cool_to for c in self.latest_temps()):
+            sleep(poll)
+            waited += poll
+        if out is not None:
+            out.write(f"{waited:.0f}s\n")
+        return waited
+
     def _read(self):
         for line in self.proc.stdout:
             if self._stop.is_set():

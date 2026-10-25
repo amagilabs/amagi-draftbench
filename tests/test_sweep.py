@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import time
 
 import pytest
 
@@ -165,3 +166,27 @@ def test_example_configs_are_valid():
         assert sweep.plan(cfg)
         for t, d in sweep.plan(cfg):
             assert isinstance(d, servers.Draft)
+
+
+def test_cooldown_pauses_are_not_counted_as_energy(tmp_path, fake_llama_bin, fake_smi, monkeypatch):
+    cfg = make_cfg(tmp_path, fake_llama_bin, drafts=[])
+    sampler = power.GpuSampler(fake_smi, interval_ms=50).start()
+    calls = []
+
+    def fake_wait(cool_at, cool_to, out=None, **kw):
+        calls.append((cool_at, cool_to))
+        time.sleep(0.3)  # idle time between requests that tok/J must ignore
+        return 0.3
+
+    monkeypatch.setattr(sampler, "wait_cool", fake_wait)
+    try:
+        rows = sweep.run_sweep(cfg, str(tmp_path / "r.json"), sampler=sampler, out=io.StringIO(), pause=0,
+                               cool_at=100)
+    finally:
+        sampler.stop()
+    row = rows[0]
+    assert calls == [(100, 92)] * 3
+    assert row["cooldown_s"] == pytest.approx(0.9)
+    busy = sum(r["total_time"] for r in row["requests"])
+    assert row["energy_j"] < 200.0 * (busy + 0.5)  # fake GPU draws 200 W; pauses would add ~180 J
+    assert row["mean_w"] == pytest.approx(200.0, rel=0.1)

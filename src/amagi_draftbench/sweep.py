@@ -15,7 +15,7 @@ import tempfile
 import time
 from datetime import datetime, timezone
 
-from . import __version__, bench, prompts as prompt_sets, servers
+from . import __version__, bench, power, prompts as prompt_sets, servers
 
 SECRET_SETTINGS = ("llama_bin", "vllm_bin", "server_cmd", "server_cmd_draft", "api_key")
 
@@ -166,7 +166,7 @@ def finish_row(row: dict, baseline: dict | None) -> dict:
 
 
 def run_one(cfg: dict, target: dict, draft: servers.Draft, port: int, sampler=None, out=None,
-            log_dir: str | None = None) -> dict:
+            log_dir: str | None = None, cool_at: float | None = None, cool_to: float | None = None) -> dict:
     """Start the server for one combination, benchmark it, stop it, and return the result row."""
     out = sys.stdout if out is None else out
     settings = cfg["settings"]
@@ -201,13 +201,20 @@ def run_one(cfg: dict, target: dict, draft: servers.Draft, port: int, sampler=No
                 bench.run_bench("warmup", srv.base_url, model, dict(list(prompts.items())[:1]), runs=1,
                                 max_tokens=32, temperature=float(settings.get("temperature", 0.0)), out=sink,
                                 extra_body=settings.get("extra_body"))
+        cooled = []
+        cool_hook = None
+        if sampler is not None and cool_at:
+            to = cool_to if cool_to is not None else cool_at - 8
+
+            def cool_hook():
+                cooled.append(sampler.wait_cool(cool_at, to, out=out))
         t0 = time.time()
         summary = bench.run_bench(row["target"] + (f" + {row['draft']}" if row["draft"] else " baseline"),
                                   srv.base_url, model, prompts, runs=runs,
                                   max_tokens=int(settings.get("max_tokens", 512)),
                                   temperature=float(settings.get("temperature", 0.0)),
                                   timeout=float(settings.get("request_timeout", 600)), out=out,
-                                  extra_body=settings.get("extra_body"))
+                                  extra_body=settings.get("extra_body"), before_request=cool_hook)
         t1 = time.time()
         stats = summary.summary()
         if isinstance(srv, servers.VLLMServer) and draft.kind != "none":
@@ -240,12 +247,15 @@ def run_one(cfg: dict, target: dict, draft: servers.Draft, port: int, sampler=No
     if summary.errors:
         row["request_errors"] = summary.errors[:5]
     if sampler is not None and sampler.samples:
-        w = sampler.window(t0, t1)
+        # energy over the requests only, so cool-down pauses and gaps between requests do not count
         life = sampler.window(t_start, t1)
-        row["mean_w"] = w["mean_w"]
-        row["energy_j"] = w["energy_j"]
-        if w["energy_j"] and summary.gen_tokens:
-            row["tok_per_j"] = round(summary.gen_tokens / w["energy_j"], 3)
+        energy = sum(power.energy_j(sampler.samples, a, b) for a, b in summary.windows)
+        busy = sum(b - a for a, b in summary.windows)
+        if energy:
+            row["energy_j"] = round(energy, 1)
+            row["mean_w"] = round(energy / busy, 1)
+            if summary.gen_tokens:
+                row["tok_per_j"] = round(summary.gen_tokens / energy, 3)
         if life["vram_used_mib_max"] is not None:
             row["vram_peak_mib"] = round(life["vram_used_mib_max"] - (idle or 0))
             row["vram_used_mib_max"] = round(life["vram_used_mib_max"])
@@ -254,12 +264,15 @@ def run_one(cfg: dict, target: dict, draft: servers.Draft, port: int, sampler=No
             row["mem_c_max"] = life["mem_c_max"]
     if not summary.metrics:
         row["error"] = summary.errors[0] if summary.errors else "no successful requests"
+    if sum(cooled):
+        row["cooldown_s"] = round(sum(cooled), 1)
     row["wall_time"] = round(time.monotonic() - t_wall, 1)
     return row
 
 
 def run_sweep(cfg: dict, results_path: str, sampler=None, out=None, dry_run: bool = False,
-              pause: float = 3.0, log_dir: str | None = None) -> list:
+              pause: float = 3.0, log_dir: str | None = None, cool_at: float | None = None,
+              cool_to: float | None = None) -> list:
     out = sys.stdout if out is None else out
     steps = plan(cfg)
     settings = cfg["settings"]
@@ -293,7 +306,8 @@ def run_sweep(cfg: dict, results_path: str, sampler=None, out=None, dry_run: boo
             break
         out.write(f"\n[{i}/{len(steps)}] {name}\n")
         try:
-            row = run_one(cfg, target, draft, port, sampler=sampler, out=out, log_dir=log_dir)
+            row = run_one(cfg, target, draft, port, sampler=sampler, out=out, log_dir=log_dir, cool_at=cool_at,
+                          cool_to=cool_to)
         except (FileNotFoundError, ValueError) as e:
             out.write(f"  SKIPPED: {e}\n")
             if draft.kind == "none":

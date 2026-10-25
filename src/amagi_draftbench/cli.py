@@ -85,7 +85,7 @@ def cmd_sweep(args) -> int:
         for p, cfg in cfgs:
             out = args.out or sweep.default_results_path(cfg, args.out_dir)
             rows = sweep.run_sweep(cfg, out, sampler=sampler, dry_run=args.dry_run, log_dir=args.log_dir,
-                                   pause=args.pause)
+                                   pause=args.pause, cool_at=args.cool_at, cool_to=args.cool_to)
             if not args.dry_run:
                 print(f"\nSaved {len(rows)} results to {out}")
                 if rows:
@@ -222,6 +222,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--temp-cmd", help="command that prints memory temperature (e.g. a GDDR6X reader)")
     s.add_argument("--abort-core", type=float, default=87.0, help="stop the sweep at this core temp C")
     s.add_argument("--abort-mem", type=float, default=106.0, help="stop the sweep at this memory temp C")
+    s.add_argument("--cool-at", type=float,
+                   help="before each request, wait if memory or core temp is at or above this C")
+    s.add_argument("--cool-to", type=float, help="resume once temps are at or below this C (default: cool-at - 8)")
     s.add_argument("--pause", type=float, default=3.0, help="seconds between runs (default 3)")
     s.add_argument("--log-dir", help="where server logs go (default: temp folder)")
     s.set_defaults(func=cmd_sweep)

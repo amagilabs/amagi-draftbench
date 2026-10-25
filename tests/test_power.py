@@ -89,3 +89,23 @@ def test_sampler_missing_binary():
     s.start()
     assert s.error
     s.stop()
+
+
+def test_wait_cool_waits_until_cool():
+    s = power.GpuSampler("nvidia-smi")
+    s.feed("200, 1000, 60", t=0)
+    assert s.wait_cool(100, 92) == 0.0  # no memory reading, core is cool
+    s.feed_temp(101, t=1)
+    readings = iter([97, 93, 91])
+
+    def sleep(_):
+        s.feed_temp(next(readings))
+
+    assert s.wait_cool(100, 92, sleep=sleep, poll=2) == 6.0
+    assert s.latest_temps() == (60.0, 91.0)
+
+
+def test_wait_cool_gives_up():
+    s = power.GpuSampler("nvidia-smi")
+    s.feed_temp(104, t=0)
+    assert s.wait_cool(100, 92, max_wait=4, poll=2, sleep=lambda _: None) == 4.0
