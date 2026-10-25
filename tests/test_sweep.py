@@ -190,3 +190,24 @@ def test_cooldown_pauses_are_not_counted_as_energy(tmp_path, fake_llama_bin, fak
     busy = sum(r["total_time"] for r in row["requests"])
     assert row["energy_j"] < 200.0 * (busy + 0.5)  # fake GPU draws 200 W; pauses would add ~180 J
     assert row["mean_w"] == pytest.approx(200.0, rel=0.1)
+
+
+def test_too_hot_mid_run_stops_and_saves_nothing(tmp_path, fake_llama_bin, monkeypatch):
+    cfg = make_cfg(tmp_path, fake_llama_bin)
+    s = power.GpuSampler("unused", abort_mem_c=106)
+    calls = []
+
+    def fake_wait(cool_at, cool_to, out=None, **kw):
+        calls.append(1)
+        if len(calls) == 2:
+            s.feed_temp(107)  # crosses the limit during request 1
+        return 0.0
+
+    monkeypatch.setattr(s, "wait_cool", fake_wait)
+    out = io.StringIO()
+    res = tmp_path / "r.json"
+    rows = sweep.run_sweep(cfg, str(res), sampler=s, out=out, pause=0, cool_at=100)
+    assert rows == [] and not res.exists()
+    text = out.getvalue()
+    assert "stopped: memory 107 C >= 106 C" in text and "Nothing from this run was saved" in text
+    assert "request 3/3" not in text and "[2/3]" not in text

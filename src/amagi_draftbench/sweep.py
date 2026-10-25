@@ -203,18 +203,28 @@ def run_one(cfg: dict, target: dict, draft: servers.Draft, port: int, sampler=No
                                 extra_body=settings.get("extra_body"))
         cooled = []
         cool_hook = None
-        if sampler is not None and cool_at:
-            to = cool_to if cool_to is not None else cool_at - 8
+        if sampler is not None:
+            to = cool_to if cool_to is not None else (cool_at or 0) - 8
 
             def cool_hook():
-                cooled.append(sampler.wait_cool(cool_at, to, out=out))
+                if sampler.too_hot:
+                    raise power.TooHot(sampler.too_hot)
+                if cool_at:
+                    cooled.append(sampler.wait_cool(cool_at, to, out=out))
         t0 = time.time()
-        summary = bench.run_bench(row["target"] + (f" + {row['draft']}" if row["draft"] else " baseline"),
-                                  srv.base_url, model, prompts, runs=runs,
-                                  max_tokens=int(settings.get("max_tokens", 512)),
-                                  temperature=float(settings.get("temperature", 0.0)),
-                                  timeout=float(settings.get("request_timeout", 600)), out=out,
-                                  extra_body=settings.get("extra_body"), before_request=cool_hook)
+        try:
+            summary = bench.run_bench(row["target"] + (f" + {row['draft']}" if row["draft"] else " baseline"),
+                                      srv.base_url, model, prompts, runs=runs,
+                                      max_tokens=int(settings.get("max_tokens", 512)),
+                                      temperature=float(settings.get("temperature", 0.0)),
+                                      timeout=float(settings.get("request_timeout", 600)), out=out,
+                                      extra_body=settings.get("extra_body"), before_request=cool_hook)
+        except power.TooHot as e:
+            row["error"] = f"stopped: {e}"
+            return row
+        if sampler is not None and sampler.too_hot:  # crossed during the last request
+            row["error"] = f"stopped: {sampler.too_hot}"
+            return row
         t1 = time.time()
         stats = summary.summary()
         if isinstance(srv, servers.VLLMServer) and draft.kind != "none":
@@ -315,6 +325,10 @@ def run_sweep(cfg: dict, results_path: str, sampler=None, out=None, dry_run: boo
             continue
         if "error" in row:
             out.write(f"  ERROR: {row['error']}\n")
+            if sampler is not None and sampler.too_hot:
+                out.write(f"\nSTOP: {sampler.too_hot}. Nothing from this run was saved. Let the card cool, "
+                          "then re-run to resume.\n")
+                break
             if draft.kind == "none":
                 failed_targets.add(target["label"])
             continue

@@ -71,6 +71,10 @@ def window_stats(samples, temps, t0: float, t1: float) -> dict:
     }
 
 
+class TooHot(RuntimeError):
+    """Raised between requests once a temperature limit has been crossed."""
+
+
 class GpuSampler:
     """Background `nvidia-smi --query-gpu=... --loop-ms=N`. `too_hot` is set when a limit is crossed."""
 
