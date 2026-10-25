@@ -166,13 +166,33 @@ def recommend(dataset: list, budgets=DEFAULT_BUDGETS) -> list:
                 out.append({"budget": b, "target": t, "pick": None, "baseline": base, "measured": False})
                 continue
             pick, measured = max(fits, key=lambda x: x[0]["decode_tps"])
-            out.append({"budget": b, "target": t, "pick": pick, "baseline": base, "measured": measured})
+            # n-gram wins depend on the reply repeating the prompt, so also name the best real draft model
+            models = [r for r, _ in fits if r.get("draft") is not None and not is_ngram(r)
+                      and (base is None or r["decode_tps"] > base["decode_tps"])]
+            model_pick = max(models, key=lambda r: r["decode_tps"]) if models and is_ngram(pick) else None
+            out.append({"budget": b, "target": t, "pick": pick, "baseline": base, "measured": measured,
+                        "model_pick": model_pick})
     return out
+
+
+def is_ngram(r: dict) -> bool:
+    return r.get("draft_kind") == "ngram" or str(r.get("spec_type") or "").startswith("ngram")
+
+
+def _draft_line(p: dict, base, prefix: str) -> str:
+    g, measured = vram_gib(p)
+    tag = f"{g:.1f} GiB" + ("" if measured else " est.")
+    sp = f"{p['speedup']:.2f}x" if p.get("speedup") else "?"
+    acc = f", {p['acceptance_rate']:.0%} accepted" if p.get("acceptance_rate") is not None else ""
+    if base:
+        return f"{prefix}{p['draft']} -> {p['decode_tps']:.1f} tok/s ({sp} vs {base['decode_tps']:.1f} plain{acc}), {tag}"
+    return f"{prefix}{p['draft']} -> {p['decode_tps']:.1f} tok/s, {tag}"
 
 
 def recommend_text(recs: list) -> str:
     lines = []
     last = None
+    ngram_seen = False
     for rec in recs:
         if rec["budget"] != last:
             last = rec["budget"]
@@ -187,11 +207,14 @@ def recommend_text(recs: list) -> str:
             note = "no draft fits or none is faster; run it plain"
             lines.append(f"  {t}: skip drafts ({p['decode_tps']:.1f} tok/s, {tag}) -- {note}")
         else:
-            sp = f"{p['speedup']:.2f}x" if p.get("speedup") else "?"
-            acc = f", {p['acceptance_rate']:.0%} accepted" if p.get("acceptance_rate") is not None else ""
-            lines.append(f"  {t}: draft {p['draft']} -> {p['decode_tps']:.1f} tok/s ({sp} vs "
-                         f"{base['decode_tps']:.1f} plain{acc}), {tag}" if base else
-                         f"  {t}: draft {p['draft']} -> {p['decode_tps']:.1f} tok/s, {tag}")
+            lines.append(_draft_line(p, base, f"  {t}: draft "))
+            if is_ngram(p):
+                ngram_seen = True
+                if rec.get("model_pick"):
+                    lines.append(_draft_line(rec["model_pick"], base, "      best draft model: "))
+    if ngram_seen:
+        lines.append("\nn-gram drafting only pays off when the reply repeats text from the prompt (edits, "
+                     "refactors, lists). Check "report --by-prompt" before relying on it.")
     return "\n".join(lines).lstrip("\n") + "\n"
 
 

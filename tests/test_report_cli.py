@@ -60,6 +60,19 @@ def test_recommend_per_budget(tmp_path):
     assert "draft 3B -> 50.0 tok/s (1.67x vs 30.0 plain, 80% accepted)" in text
 
 
+def test_recommend_names_a_draft_model_when_ngram_wins(tmp_path):
+    rows = ROWS[:3] + [{"target": "32B", "draft": "ngram-mod", "draft_kind": "ngram", "decode_tps": 60.0,
+                        "vram_peak_mib": 20000, "acceptance_rate": 0.5}]
+    recs = report.recommend(report.load([write(tmp_path, rows)]), budgets=[22])
+    assert recs[0]["pick"]["draft"] == "ngram-mod" and recs[0]["model_pick"]["draft"] == "0.5B"
+    text = report.recommend_text(recs)
+    assert "draft ngram-mod -> 60.0 tok/s (2.00x" in text
+    assert "best draft model: 0.5B -> 45.0 tok/s (1.50x" in text
+    assert "--by-prompt" in text
+    plain = report.recommend_text(report.recommend(report.load([write(tmp_path, ROWS, "p.json")]), budgets=[24]))
+    assert "best draft model" not in plain and "n-gram" not in plain
+
+
 def test_html_report(tmp_path):
     page = report.html_report(report.load([write(tmp_path, ROWS)]))
     assert "Plotly.newPlot" in page and '"0.5B"' in page
