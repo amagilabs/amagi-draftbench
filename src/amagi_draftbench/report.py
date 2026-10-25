@@ -1,0 +1,188 @@
+"""Turn sweep result files into a Markdown table, an HTML chart, and a draft recommendation per VRAM budget.
+
+Reads both this tool's result files and the original draftbench files (which use `mean_tps`).
+"""
+from __future__ import annotations
+
+import html
+import json
+import os
+
+DEFAULT_BUDGETS = (8, 12, 16, 24)
+GIB = 1024 ** 3
+OVERHEAD_GIB = 1.0  # KV cache + compute buffers at the default context, used only for file-size estimates
+
+
+def load(paths) -> list:
+    """[{'meta': {...}, 'rows': [...]}] for every readable results file."""
+    out = []
+    for p in paths:
+        with open(p, encoding="utf-8") as f:
+            data = json.load(f)
+        rows = [normalize(r) for r in data.get("results", []) if "error" not in r]
+        meta = {k: v for k, v in data.items() if k != "results"}
+        meta["file"] = os.path.basename(p)
+        out.append({"meta": meta, "rows": rows})
+    return out
+
+
+def normalize(r: dict) -> dict:
+    r = dict(r)
+    if r.get("decode_tps") is None and r.get("mean_tps") is not None:  # draftbench (upstream) files
+        r["decode_tps"] = r["mean_tps"]
+    return r
+
+
+def fill_speedup(rows: list) -> list:
+    base = {r["target"]: r.get("decode_tps") for r in rows if r.get("draft") is None}
+    for r in rows:
+        b = base.get(r["target"])
+        if r.get("draft") is None:
+            r["speedup"] = 1.0
+        elif r.get("speedup") is None and b and r.get("decode_tps"):
+            r["speedup"] = round(r["decode_tps"] / b, 3)
+    return rows
+
+
+def vram_gib(r: dict):
+    """(GiB, measured?) for one row: measured peak if the sweep sampled it, else a file-size estimate."""
+    if r.get("vram_peak_mib"):
+        return r["vram_peak_mib"] / 1024, True
+    if r.get("target_bytes"):
+        est = (r["target_bytes"] + (r.get("draft_bytes") or 0)) / GIB + OVERHEAD_GIB
+        return est, False
+    return None, False
+
+
+def _f(v, fmt):
+    return format(v, fmt) if isinstance(v, (int, float)) else "-"
+
+
+def markdown(dataset: list) -> str:
+    lines = []
+    for d in dataset:
+        m = d["meta"]
+        rows = fill_speedup(d["rows"])
+        if not rows:
+            continue
+        lines.append(f"### {m.get('name', m['file'])} ({m.get('hardware', 'unknown')}, {m.get('backend', 'llamacpp')})")
+        lines.append("")
+        has_power = any(r.get("tok_per_j") for r in rows)
+        has_match = any(r.get("output_match") for r in rows)
+        head = ["Target", "Draft", "tok/s", "Speedup", "Accepted"]
+        if has_power:
+            head += ["tok/J", "Watts"]
+        head += ["VRAM GiB"]
+        if has_match:
+            head += ["Same output"]
+        lines.append("| " + " | ".join(head) + " |")
+        lines.append("|" + "|".join(["---"] * len(head)) + "|")
+        for r in rows:
+            g, measured = vram_gib(r)
+            cells = [r["target"], r.get("draft") or "none (baseline)", _f(r.get("decode_tps"), ".1f"),
+                     _f(r.get("speedup"), ".2f") + ("x" if r.get("speedup") else ""),
+                     _f(r.get("acceptance_rate"), ".0%")]
+            if has_power:
+                cells += [_f(r.get("tok_per_j"), ".2f"), _f(r.get("mean_w"), ".0f")]
+            cells += [(_f(g, ".1f") + ("" if measured else " est.")) if g else "-"]
+            if has_match:
+                cells += [r.get("output_match") or "-"]
+            lines.append("| " + " | ".join(cells) + " |")
+        lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def recommend(dataset: list, budgets=DEFAULT_BUDGETS) -> list:
+    """For each VRAM budget and target: the fastest measured config that fits, or None.
+
+    Returns [{'budget': 16, 'target': ..., 'pick': row|None, 'baseline': row, 'measured': bool}].
+    """
+    rows = []
+    for d in dataset:
+        rows += fill_speedup(d["rows"])
+    targets = []
+    for r in rows:
+        if r["target"] not in targets:
+            targets.append(r["target"])
+    out = []
+    for b in budgets:
+        for t in targets:
+            cands = [r for r in rows if r["target"] == t and r.get("decode_tps")]
+            base = next((r for r in cands if r.get("draft") is None), None)
+            fits = []
+            for r in cands:
+                g, measured = vram_gib(r)
+                if g is not None and g <= b:
+                    fits.append((r, measured))
+            if not fits:
+                out.append({"budget": b, "target": t, "pick": None, "baseline": base, "measured": False})
+                continue
+            pick, measured = max(fits, key=lambda x: x[0]["decode_tps"])
+            out.append({"budget": b, "target": t, "pick": pick, "baseline": base, "measured": measured})
+    return out
+
+
+def recommend_text(recs: list) -> str:
+    lines = []
+    last = None
+    for rec in recs:
+        if rec["budget"] != last:
+            last = rec["budget"]
+            lines.append(f"\n{last:g} GB card:")
+        p, base, t = rec["pick"], rec["baseline"], rec["target"]
+        if p is None:
+            lines.append(f"  {t}: does not fit")
+            continue
+        g, measured = vram_gib(p)
+        tag = f"{g:.1f} GiB" + ("" if measured else " est.")
+        if p.get("draft") is None:
+            note = "no draft fits or none is faster; run it plain"
+            lines.append(f"  {t}: skip drafts ({p['decode_tps']:.1f} tok/s, {tag}) -- {note}")
+        else:
+            sp = f"{p['speedup']:.2f}x" if p.get("speedup") else "?"
+            acc = f", {p['acceptance_rate']:.0%} accepted" if p.get("acceptance_rate") is not None else ""
+            lines.append(f"  {t}: draft {p['draft']} -> {p['decode_tps']:.1f} tok/s ({sp} vs "
+                         f"{base['decode_tps']:.1f} plain{acc}), {tag}" if base else
+                         f"  {t}: draft {p['draft']} -> {p['decode_tps']:.1f} tok/s, {tag}")
+    return "\n".join(lines).lstrip("\n") + "\n"
+
+
+def html_report(dataset: list) -> str:
+    """Self-contained page: one grouped bar chart (speedup per draft, per target) per results file, via Plotly CDN."""
+    blocks = []
+    for i, d in enumerate(dataset):
+        rows = fill_speedup(d["rows"])
+        if not rows:
+            continue
+        m = d["meta"]
+        drafts = []
+        for r in rows:
+            if r.get("draft") and r["draft"] not in drafts:
+                drafts.append(r["draft"])
+        targets = []
+        for r in rows:
+            if r["target"] not in targets:
+                targets.append(r["target"])
+        traces = []
+        for t in targets:
+            by = {r.get("draft"): r for r in rows if r["target"] == t}
+            traces.append({
+                "type": "bar", "name": t, "x": drafts,
+                "y": [by[x].get("speedup") if x in by else None for x in drafts],
+                "customdata": [[by[x].get("decode_tps"), by[x].get("acceptance_rate")] if x in by else [None, None]
+                               for x in drafts],
+                "hovertemplate": "%{x}<br>%{y:.2f}x, %{customdata[0]:.1f} tok/s, accepted %{customdata[1]:.0%}"
+                                 "<extra>" + html.escape(t) + "</extra>",
+            })
+        layout = {"title": f"{m.get('name', m['file'])} ({m.get('hardware', '')})", "barmode": "group",
+                  "yaxis": {"title": "speedup vs no draft"},
+                  "shapes": [{"type": "line", "xref": "paper", "x0": 0, "x1": 1, "y0": 1, "y1": 1,
+                              "line": {"dash": "dot", "color": "#888"}}],
+                  "template": "plotly_white", "height": 460}
+        blocks.append(f'<div id="c{i}"></div><script>Plotly.newPlot("c{i}", {json.dumps(traces)}, '
+                      f'{json.dumps(layout)}, {{"responsive": true}});</script>')
+    body = "\n".join(blocks) or "<p>No results.</p>"
+    return ("<!doctype html><html><head><meta charset='utf-8'><title>amagi-draftbench results</title>"
+            "<script src='https://cdn.plot.ly/plotly-2.35.2.min.js'></script>"
+            "<style>body{font-family:system-ui,sans-serif;max-width:1100px;margin:2em auto;padding:0 1em}</style>"
+            "</head><body><h1>amagi-draftbench results</h1>\n" + body + "\n</body></html>\n")

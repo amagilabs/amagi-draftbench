@@ -31,5 +31,11 @@ Thumbs.db
 *.gguf
 models/
 
-# Personal sweep configs (use example_sweep.json as template)
-configs/sweep_*.json
+# Personal sweep configs (start from examples/ or `amagi-draftbench init-config`)
+configs/
+
+# Build
+build/
+dist/
+*.egg-info/
+.pytest_cache/
