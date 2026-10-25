@@ -214,7 +214,7 @@ def recommend_text(recs: list) -> str:
                     lines.append(_draft_line(rec["model_pick"], base, "      best draft model: "))
     if ngram_seen:
         lines.append("\nn-gram drafting only pays off when the reply repeats text from the prompt (edits, "
-                     "refactors, lists). Check "report --by-prompt" before relying on it.")
+                     "refactors, lists). Check 'report --by-prompt' before relying on it.")
     return "\n".join(lines).lstrip("\n") + "\n"
 
 
