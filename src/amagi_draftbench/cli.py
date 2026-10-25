@@ -140,7 +140,7 @@ def cmd_recommend(args) -> int:
     except ValueError:
         print(f"--budgets must be numbers like 8,12,16,24, got {args.budgets!r}")
         return 2
-    print(report.recommend_text(report.recommend(report.load(paths), budgets)), end="")
+    print(report.recommend_text(report.recommend(report.load(paths), budgets, args.min_gain)), end="")
     print("\nVRAM is the measured peak for that run unless marked est. (file sizes + 1 GiB).")
     return 0
 
@@ -241,6 +241,8 @@ def build_parser() -> argparse.ArgumentParser:
     rc = sub.add_parser("recommend", help="best draft per VRAM budget, from measured results")
     rc.add_argument("results", nargs="+", help="result JSON files or folders")
     rc.add_argument("--budgets", default="8,12,16,24", help="card sizes in GB (default %(default)s)")
+    rc.add_argument("--min-gain", type=float, default=report.MIN_GAIN,
+                    help="a draft must be this many times faster than no draft to be picked (default %(default)s)")
     rc.set_defaults(func=cmd_recommend)
 
     f = sub.add_parser("find-server", help="locate llama-server and show which draft features it has")

@@ -9,6 +9,7 @@ import json
 import os
 
 DEFAULT_BUDGETS = (8, 12, 16, 24)
+MIN_GAIN = 1.05  # a draft has to beat the plain run by this much to be worth its VRAM; smaller gaps are noise
 GIB = 1024 ** 3
 OVERHEAD_GIB = 1.0  # KV cache + compute buffers at the default context, used only for file-size estimates
 
@@ -140,8 +141,9 @@ def _per_prompt(r: dict) -> dict:
     return {k: sum(v) / len(v) for k, v in vals.items()}
 
 
-def recommend(dataset: list, budgets=DEFAULT_BUDGETS) -> list:
+def recommend(dataset: list, budgets=DEFAULT_BUDGETS, min_gain: float = MIN_GAIN) -> list:
     """For each VRAM budget and target: the fastest measured config that fits, or None.
+    A draft only counts if it is at least `min_gain` times faster than the plain run.
 
     Returns [{'budget': 16, 'target': ..., 'pick': row|None, 'baseline': row, 'measured': bool}].
     """
@@ -160,18 +162,19 @@ def recommend(dataset: list, budgets=DEFAULT_BUDGETS) -> list:
             fits = []
             for r in cands:
                 g, measured = vram_gib(r)
-                if g is not None and g <= b:
+                gain_ok = r.get("draft") is None or base is None or r["decode_tps"] >= base["decode_tps"] * min_gain
+                if g is not None and g <= b and gain_ok:
                     fits.append((r, measured))
             if not fits:
-                out.append({"budget": b, "target": t, "pick": None, "baseline": base, "measured": False})
+                out.append({"budget": b, "target": t, "pick": None, "baseline": base, "measured": False,
+                            "min_gain": min_gain})
                 continue
             pick, measured = max(fits, key=lambda x: x[0]["decode_tps"])
             # n-gram wins depend on the reply repeating the prompt, so also name the best real draft model
-            models = [r for r, _ in fits if r.get("draft") is not None and not is_ngram(r)
-                      and (base is None or r["decode_tps"] > base["decode_tps"])]
+            models = [r for r, _ in fits if r.get("draft") is not None and not is_ngram(r)]
             model_pick = max(models, key=lambda r: r["decode_tps"]) if models and is_ngram(pick) else None
             out.append({"budget": b, "target": t, "pick": pick, "baseline": base, "measured": measured,
-                        "model_pick": model_pick})
+                        "model_pick": model_pick, "min_gain": min_gain})
     return out
 
 
@@ -204,7 +207,7 @@ def recommend_text(recs: list) -> str:
         g, measured = vram_gib(p)
         tag = f"{g:.1f} GiB" + ("" if measured else " est.")
         if p.get("draft") is None:
-            note = "no draft fits or none is faster; run it plain"
+            note = f"no draft that fits is at least {rec.get('min_gain', MIN_GAIN) - 1:.0%} faster; run it plain"
             lines.append(f"  {t}: skip drafts ({p['decode_tps']:.1f} tok/s, {tag}) -- {note}")
         else:
             lines.append(_draft_line(p, base, f"  {t}: draft "))
@@ -214,7 +217,7 @@ def recommend_text(recs: list) -> str:
                     lines.append(_draft_line(rec["model_pick"], base, "      best draft model: "))
     if ngram_seen:
         lines.append("\nn-gram drafting only pays off when the reply repeats text from the prompt (edits, "
-                     "refactors, lists). Check 'report --by-prompt' before relying on it.")
+                     "refactors). Check 'report --by-prompt' before relying on it.")
     return "\n".join(lines).lstrip("\n") + "\n"
 
 

@@ -73,6 +73,16 @@ def test_recommend_names_a_draft_model_when_ngram_wins(tmp_path):
     assert "best draft model" not in plain and "n-gram" not in plain
 
 
+def test_recommend_ignores_gains_below_min_gain(tmp_path):
+    rows = [{"target": "M", "draft": None, "decode_tps": 100.0, "vram_peak_mib": 10000},
+            {"target": "M", "draft": "ng", "draft_kind": "ngram", "decode_tps": 101.0, "vram_peak_mib": 10000}]
+    data = report.load([write(tmp_path, rows)])
+    rec = report.recommend(data, budgets=[24])[0]
+    assert rec["pick"]["draft"] is None
+    assert "M: skip drafts (100.0 tok/s, 9.8 GiB) -- no draft that fits is at least 5% faster" in report.recommend_text([rec])
+    assert report.recommend(data, budgets=[24], min_gain=1.0)[0]["pick"]["draft"] == "ng"
+
+
 def test_html_report(tmp_path):
     page = report.html_report(report.load([write(tmp_path, ROWS)]))
     assert "Plotly.newPlot" in page and '"0.5B"' in page
