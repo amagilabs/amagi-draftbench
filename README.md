@@ -1,312 +1,197 @@
-# draftbench
+# amagi-draftbench
 
-Find the optimal draft model for speculative decoding on your hardware.
+Find out which draft model, if any, makes your local LLM faster on your own GPU. amagi-draftbench starts llama-server (or vLLM, or any server you give it) once per target and draft pair, then measures decode tok/s, speedup, draft acceptance rate, tokens per joule and peak VRAM. It also tests n-gram drafting, which needs no draft model at all, and recommends a draft for each VRAM budget.
 
-## What Does This Tool Do?
+![amagi-draftbench showing RTX 3090 results and a per-VRAM recommendation](https://raw.githubusercontent.com/amagilabs/amagi-draftbench/main/assets/demo.gif)
 
-**The problem:** Speculative decoding can speed up LLM inference by 50-80%, but only if you pick the right draft model. Too small and accuracy suffers. Too large and the overhead kills your gains. The optimal choice depends on your target model, quantization, and hardware.
-
-**The solution:** draftbench automatically tests every combination of target + draft models you give it, measures the throughput, and shows you which pairing works best. Instead of guessing, you get data.
-
-**How it works:**
-1. You provide a list of target models (the big ones you want to run fast)
-2. You provide a list of draft models (smaller models from the same family)
-3. draftbench tests each combination: baseline speed, then speed with each draft
-4. Results are saved to JSON and visualized as interactive charts
-
-## What is Speculative Decoding?
-
-Speculative decoding uses a small "draft" model to propose tokens that a larger "target" model then verifies. When the draft model predicts correctly, multiple tokens are accepted in a single forward pass, significantly speeding up generation.
-
-**Key findings from our benchmarks:**
-- Slow targets (72B Q8_0 @ 6 tok/s): **+80% speedup** with the right draft model
-- Fast targets (72B Q4_K_M @ 9.5 tok/s): **+12% speedup** - diminishing returns
-- Sweet spot: **3B Q4_K_M** draft works well across different target sizes
-
-## Prerequisites
-
-### 1. Build llama.cpp
+## Install
 
 ```bash
-git clone https://github.com/ggerganov/llama.cpp.git
-cd llama.cpp
-mkdir build && cd build
-cmake ..                    # Add -DLLAMA_CUDA=ON for NVIDIA or -DLLAMA_METAL=ON for Apple Silicon
-cmake --build . --config Release -j
+pipx install amagi-draftbench
 ```
 
-### 2. Download Models
+Not on PyPI yet. Until it is, install from a clone with `pipx install .` or `pip install .`
 
-You need GGUF models from the same family (same tokenizer). We use Qwen 2.5:
+Python 3.9 or newer, no other dependencies. You also need a llama.cpp build with `llama-server` (or vLLM) and GGUF models.
 
-**Target models** (large):
-- `Qwen2.5-72B-Instruct-Q8_0.gguf` or `Q4_K_M`
-- `Qwen2.5-32B-Instruct-Q8_0.gguf` or `Q4_K_M`
-- `Qwen2.5-14B-Instruct-Q8_0.gguf`
-- `Qwen2.5-7B-Instruct-Q8_0.gguf`
+## Usage
 
-**Draft models** (small):
-- `qwen2.5-0.5b-instruct-q8_0.gguf`
-- `qwen2.5-1.5b-instruct-q4_k_m.gguf`
-- `qwen2.5-3b-instruct-q4_k_m.gguf`
-
-Download from Hugging Face: [Qwen](https://huggingface.co/Qwen) or [bartowski](https://huggingface.co/bartowski)
-
-### 3. Python Dependencies
+Write a sweep config, run it, then read the results:
 
 ```bash
-pip install requests
+amagi-draftbench init-config --target ~/models/Qwen2.5-32B-Instruct-Q4_K_M.gguf \
+    --draft ~/models/Qwen2.5-0.5B-Instruct-Q8_0.gguf --draft ~/models/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf \
+    --ngram --hardware rtx3090 -o configs/q25-32b.json
+amagi-draftbench sweep configs/q25-32b.json
+amagi-draftbench report results/ --by-prompt
+amagi-draftbench recommend results/
 ```
 
-No other dependencies - charts use Plotly.js CDN.
+`sweep` runs the target alone first, then once with each draft. Every run gets a fresh server, a warm-up request and the same prompts at temperature 0. Results land in `results/<hardware>_<backend>_<name>.json`. If a sweep stops partway, run it again and it carries on from where it stopped.
 
-## Quick Start
-
-### Single Benchmark
-
-Test a single target + draft combination:
+To benchmark one server you started yourself (upstream issue #2):
 
 ```bash
-# Start server with speculative decoding
-llama-server \
-  -m /path/to/target-model.gguf \
-  --model-draft /path/to/draft-model.gguf \
-  -ngl 99 -c 4096 --port 8080
-
-# In another terminal, run benchmark
-python bench.py --url http://127.0.0.1:8080 --requests 5 --max-tokens 512
+llama-server -m target.gguf -md draft.gguf -ngl 99 -ngld 99 -np 1 --port 8081
+amagi-draftbench bench --url http://127.0.0.1:8081
+amagi-draftbench bench --url http://127.0.0.1:8081 --compare-url http://127.0.0.1:8080   # 8080 runs without a draft
 ```
 
-### Using the Server Launcher
+`find-server` shows which `llama-server` it will use and which draft features that build has:
 
-```bash
-# Without draft (baseline)
-python server.py llama-cpp --model-path /path/to/72b-model.gguf
-
-# With draft (speculative decoding)
-python server.py llama-cpp \
-    --model-path /path/to/72b-model.gguf \
-    --draft-path /path/to/3b-draft.gguf
+```
+$ amagi-draftbench find-server ~/llama.cpp/build/bin/llama-server
+~/llama.cpp/build/bin/llama-server
+  --spec-type (n-gram drafting): yes
+  n-gram types: ngram-simple, ngram-map-k, ngram-map-k4v, ngram-mod, ngram-cache
+  draft size flag: --spec-draft-n-max
+  -np (slots): yes
 ```
 
-Options: `--port 8080`, `--gpu-layers 99`, `--ctx-size 4096`
+## Results on an RTX 3090
 
-## Running a Sweep
+One RTX 3090 (24 GB, power limit 300 W), llama.cpp build 11753 with flash attention, temperature 0, five prompts sent twice each. Replies are 512 tokens on the 7B and the Gemma MoE, and 256 tokens on the 27B and 32B (see the note on heat under [How it measures](#how-it-measures)). Qwen3.8 ran with thinking off. The raw files are in [`results/rtx3090/`](results/rtx3090/).
 
-A sweep tests all combinations of target and draft models automatically.
+#### qwen25-32b (rtx3090, llamacpp)
 
-### 1. Create a Config File
+| Target | Draft | tok/s | Speedup | Accepted | tok/J | Watts | VRAM GiB | Same output |
+|---|---|---|---|---|---|---|---|---|
+| Qwen2.5-32B Q4_K_M | none (baseline) | 37.0 | 1.00x | - | 0.14 | 267 | 19.6 | - |
+| Qwen2.5-32B Q4_K_M | Qwen2.5-0.5B Q8_0 | 62.8 | 1.70x | 76% | 0.24 | 252 | 20.2 | 5/10 |
+| Qwen2.5-32B Q4_K_M | Qwen2.5-1.5B Q4_K_M | 62.4 | 1.69x | 85% | 0.24 | 249 | 20.7 | 5/10 |
+| Qwen2.5-32B Q4_K_M | Qwen2.5-1.5B Q8_0 | 60.9 | 1.65x | 87% | 0.23 | 255 | 21.3 | 5/10 |
+| Qwen2.5-32B Q4_K_M | Qwen2.5-3B Q4_K_M | 54.6 | 1.48x | 84% | 0.22 | 242 | 21.6 | 5/10 |
+| Qwen2.5-32B Q4_K_M | ngram-mod | 43.7 | 1.18x | 70% | 0.16 | 272 | 19.6 | 10/10 |
 
-Create `configs/my_sweep.json`:
+#### qwen25-7b (rtx3090, llamacpp)
+
+| Target | Draft | tok/s | Speedup | Accepted | tok/J | Watts | VRAM GiB | Same output |
+|---|---|---|---|---|---|---|---|---|
+| Qwen2.5-7B Q4_K_M | none (baseline) | 140.8 | 1.00x | - | 0.51 | 273 | 4.7 | - |
+| Qwen2.5-7B Q4_K_M | Qwen2.5-0.5B Q8_0 | 170.2 | 1.21x | 80% | 0.59 | 282 | 5.3 | 10/10 |
+| Qwen2.5-7B Q4_K_M | Qwen2.5-1.5B Q4_K_M | 153.2 | 1.09x | 90% | 0.57 | 265 | 5.8 | 10/10 |
+| Qwen2.5-7B Q4_K_M | ngram-mod | 156.2 | 1.11x | 35% | 0.65 | 239 | 4.7 | 10/10 |
+
+#### qwen38-27b (rtx3090, llamacpp)
+
+| Target | Draft | tok/s | Speedup | Accepted | tok/J | Watts | VRAM GiB | Same output |
+|---|---|---|---|---|---|---|---|---|
+| Qwen3.8-27B Q4_K_M | none (baseline) | 42.1 | 1.00x | - | 0.15 | 263 | 15.6 | - |
+| Qwen3.8-27B Q4_K_M | Qwen3.5-0.8B Q8_0 | 44.6 | 1.06x | 88% | 0.18 | 239 | 16.5 | 6/10 |
+| Qwen3.8-27B Q4_K_M | Qwen3.5-2B Q4_K_M | 44.2 | 1.05x | 89% | 0.17 | 241 | 16.9 | 8/10 |
+| Qwen3.8-27B Q4_K_M | ngram-mod | 49.6 | 1.18x | 63% | 0.18 | 266 | 15.6 | 10/10 |
+
+#### gemma4-26b-a4b (rtx3090, llamacpp)
+
+| Target | Draft | tok/s | Speedup | Accepted | tok/J | Watts | VRAM GiB | Same output |
+|---|---|---|---|---|---|---|---|---|
+| Gemma-4-26B-A4B Q4_K_M | none (baseline) | 122.3 | 1.00x | - | 0.42 | 282 | 16.6 | - |
+| Gemma-4-26B-A4B Q4_K_M | Gemma-4-E2B Q4_K_M | 92.2 | 0.75x | 71% | 0.34 | 262 | 18.2 | 1/10 |
+| Gemma-4-26B-A4B Q4_K_M | ngram-mod | 122.9 | 1.00x | 35% | 0.45 | 266 | 16.6 | 8/10 |
+
+**Is a draft model a free 50-80% speedup on a 3090?** In these runs, only for the dense 32B.
+
+- **Qwen2.5-32B Q4_K_M:** a Qwen2.5-0.5B Q8_0 draft took it from 37.0 to 62.8 tok/s (1.70x), and 1.5B Q4_K_M did 1.69x. The 3B draft got a similar share of tokens accepted but costs more to run, so it landed at 1.48x. Energy per token improved along with speed, from 0.14 to 0.24 tok/J.
+- **Qwen2.5-7B Q4_K_M:** the same 0.5B draft gave 1.21x. The 7B already runs at 141 tok/s on its own, and the draft's own cost is a bigger share of each step.
+- **Qwen3.8-27B Q4_K_M with Qwen3.5 drafts:** 1.05x to 1.06x, even though 88-89% of draft tokens were accepted. A separate single request showed the same thing: the server reported 85% acceptance and 3.5 tokens per draft step, and decode stayed at 42.4 tok/s against 42.2 without the draft. I have not found the cause.
+- **Gemma-4-26B-A4B (MoE):** the Gemma-4-E2B draft made it slower, 122.3 down to 92.2 tok/s (0.75x). This MoE only reads about 4B parameters per token, so it is already fast, and running the draft costs more than it saves.
+- **n-gram drafting** (`ngram-mod`, no draft model, no extra VRAM) gave 1.11x to 1.18x on the Qwen targets and 1.00x on Gemma. All of the gain came from the two edit prompts, where the reply copies most of the prompt: 1.5x to 2.0x there, and 1.0x on fresh code, JSON and lists.
+
+The per-prompt view for the 32B shows where each draft earns its keep:
+
+#### qwen25-32b: tok/s per prompt
+
+| Target | Draft | code | json | list | edit_code | edit_text |
+|---|---|---|---|---|---|---|
+| Qwen2.5-32B Q4_K_M | none (baseline) | 37 | 37 | 37 | 37 | 37 |
+| Qwen2.5-32B Q4_K_M | Qwen2.5-0.5B Q8_0 | 66 (1.8x) | 71 (1.9x) | 45 (1.2x) | 71 (1.9x) | 74 (2.0x) |
+| Qwen2.5-32B Q4_K_M | Qwen2.5-1.5B Q4_K_M | 63 (1.7x) | 65 (1.8x) | 53 (1.4x) | 64 (1.7x) | 70 (1.9x) |
+| Qwen2.5-32B Q4_K_M | Qwen2.5-1.5B Q8_0 | 64 (1.7x) | 63 (1.7x) | 51 (1.4x) | 62 (1.7x) | 67 (1.8x) |
+| Qwen2.5-32B Q4_K_M | Qwen2.5-3B Q4_K_M | 55 (1.5x) | 56 (1.5x) | 48 (1.3x) | 57 (1.6x) | 60 (1.6x) |
+| Qwen2.5-32B Q4_K_M | ngram-mod | 37 (1.0x) | 37 (1.0x) | 37 (1.0x) | 58 (1.6x) | 73 (2.0x) |
+
+`recommend` turns the same files into a pick per card size (24 GB shown):
+
+```
+$ amagi-draftbench recommend results/rtx3090 --budgets 24
+24 GB card:
+  Qwen2.5-32B Q4_K_M: draft Qwen2.5-0.5B Q8_0 -> 62.8 tok/s (1.70x vs 37.0 plain, 76% accepted), 20.2 GiB
+  Qwen2.5-7B Q4_K_M: draft Qwen2.5-0.5B Q8_0 -> 170.2 tok/s (1.21x vs 140.8 plain, 80% accepted), 5.3 GiB
+  Qwen3.8-27B Q4_K_M: draft ngram-mod -> 49.6 tok/s (1.18x vs 42.1 plain, 63% accepted), 15.6 GiB
+      best draft model: Qwen3.5-0.8B Q8_0 -> 44.6 tok/s (1.06x vs 42.1 plain, 88% accepted), 16.5 GiB
+  Gemma-4-26B-A4B Q4_K_M: skip drafts (122.3 tok/s, 16.6 GiB) -- no draft that fits is at least 5% faster; run it plain
+
+n-gram drafting only pays off when the reply repeats text from the prompt (edits, refactors). Check 'report --by-prompt' before relying on it.
+```
+
+## FAQ: the six open draftbench issues
+
+**#1, GGUF vs MLX.** amagi-draftbench has a `command` backend that runs any server from a shell line, so `mlx_lm.server --draft-model` works through it ([`examples/mlx_command.json`](examples/mlx_command.json)). I have no Apple Silicon results to show, so this README makes no GGUF vs MLX claim.
+
+**#2, how do I run a single benchmark?** `amagi-draftbench bench --url ...` against a server you started. See [Usage](#usage).
+
+**#3, TPS shows 0.0.** Thinking models (Qwen3, DeepSeek-R1, gpt-oss) stream their reasoning in `delta.reasoning_content`, not `delta.content`. draftbench only counted `content`, so a reply that spent its whole token budget thinking never produced a "first token" and scored 0. Both fields count now. To turn thinking off, add `"extra_body": {"chat_template_kwargs": {"enable_thinking": false}}` to a config, or pass `--no-think` to `bench`.
+
+**#4, llama-server autodetection.** Searches PATH (the approach from PR #4 by alxarch), then the usual build folders, including Windows `build/bin/Release/llama-server.exe`. Set `llama_bin` in the config to skip the search.
+
+**#5, 400 Bad Request.** draftbench threw the server's error message away, so all you saw was "400". amagi-draftbench prints the message the server sent. It also starts llama-server with one slot (`-np 1`) and a context sized to fit the longest prompt plus `max_tokens`. Recent builds default to several slots that split the context, and a request that does not fit gets a 400. I could not reproduce the 400 with draftbench's own flags on llama.cpp build 11753: all four slots got the full 4096 tokens (unified KV cache) and every request returned 200. Older builds may still behave as the issue describes.
+
+**#6, vLLM.** Current vLLM dropped `--speculative-model` in favor of `--speculative-config`. The `vllm` backend uses the new flag for both draft models and n-gram drafting, and reads acceptance from vLLM's `/metrics` counters ([`examples/vllm_qwen3.json`](examples/vllm_qwen3.json)). I have no vLLM results yet; the commands above come from `sweep --dry-run`.
+
+## How it measures
+
+- **tok/s** is decode speed. On llama.cpp it is the server's own `timings.predicted_per_second`, summed over all requests as total tokens / total decode time. Elsewhere it is measured on the client from the stream.
+- **Accepted** is draft tokens the target kept divided by draft tokens proposed (`draft_n_accepted / draft_n`), or vLLM's spec-decode counters.
+- **tok/J** is generated tokens divided by GPU energy, a trapezoid integral of `nvidia-smi` power readings taken every 200 ms during each request. Time spent cooling down between requests does not count.
+- **VRAM GiB** is peak `memory.used` during the run minus the idle reading before the server started.
+- **Same output** counts responses whose text hash matches the run without a draft. At temperature 0 a draft should not change the text in theory. In practice the target sees a batch of tokens during verification instead of one at a time, and the floating-point math changes enough to flip a token now and then. Once one token differs, the rest of the reply goes its own way.
+- **N-gram runs start a fresh server for every scored request.** llama-server keeps one n-gram table for the life of the process, shared by every request. In the first sweep each prompt ran twice on one server, and the second pass found its own first answer in the table: the 7B ran edit_text at 1442 tok/s on the second pass against 277 on the first. Those files are in [`results/rtx3090-ngram-warm-table/`](results/rtx3090-ngram-warm-table/). In a long chat or agent session the table does carry over, so repeated content gets that boost for real. A benchmark should not count it, so it doesn't.
+
+Hot cards: `--temp-cmd` reads memory temperature (for example a GDDR6X junction reader), `--abort-mem`/`--abort-core` stop the sweep and discard the run in progress, and `--cool-at 92 --cool-to 82` makes it wait before a request until the card cools down. A dense 32B pushed this RTX 3090's memory to 108 C within one 512-token request, which is why the 27B and 32B configs use 256 tokens.
+
+## Config
 
 ```json
 {
-  "name": "qwen25-72b",
-  "hardware": "rtx4090-24gb",
+  "name": "qwen25-32b",
+  "hardware": "rtx3090",
   "backend": "llamacpp",
-  "model_family": "Qwen2.5",
-
-  "targets": [
-    {"label": "72B Q8_0", "path": "/path/to/Qwen2.5-72B-Instruct-Q8_0.gguf"},
-    {"label": "72B Q4_K_M", "path": "/path/to/Qwen2.5-72B-Instruct-Q4_K_M.gguf"}
-  ],
+  "targets": [{"label": "Qwen2.5-32B Q4_K_M", "path": "/models/Qwen2.5-32B-Instruct-Q4_K_M.gguf"}],
   "drafts": [
-    {"label": "0.5B Q8_0", "path": "/path/to/qwen2.5-0.5b-instruct-q8_0.gguf"},
-    {"label": "1.5B Q4_K_M", "path": "/path/to/qwen2.5-1.5b-instruct-q4_k_m.gguf"},
-    {"label": "3B Q4_K_M", "path": "/path/to/qwen2.5-3b-instruct-q4_k_m.gguf"}
+    {"label": "Qwen2.5-0.5B Q8_0", "path": "/models/Qwen2.5-0.5B-Instruct-Q8_0.gguf"},
+    {"label": "ngram-mod", "type": "ngram"}
   ],
-  "settings": {
-    "llama_bin": "/path/to/llama-server",
-    "runs": 1,
-    "max_tokens": 1024,
-    "temperature": 0.0,
-    "gpu_layers": 99,
-    "ctx_size": 4096,
-    "port": 8080
-  }
+  "settings": {"runs": 2, "max_tokens": 256, "prompts": "all", "extra_args": ["-fa", "on"]}
 }
 ```
 
-**Metadata fields:**
-- `name`: Short identifier for this sweep (used in filenames)
-- `hardware`: Hardware identifier (e.g., `rtx4090-24gb`, `a100-80gb`)
-- `backend`: Inference backend (`llamacpp`, `vllm`, `lmstudio`)
-- `model_family`: Model family name for chart titles
+`prompts` is `default` (draftbench's code, JSON and list prompts), `edit` (two prompts that hand back given text with a small change, where n-gram drafting does best) or `all`. Other settings: `llama_bin`, `port`, `ctx_size`, `temperature`, `extra_body`, `n_max` per draft, `ngram_cold`. More in [`examples/`](examples/).
 
-**Settings:**
-- `llama_bin`: Path to `llama-server` binary (auto-detected from PATH if omitted)
+## Claude Code skill
 
-### 2. Run the Sweep
+[`.claude/skills/amagi-draftbench/SKILL.md`](.claude/skills/amagi-draftbench/SKILL.md) teaches Claude Code when to run a sweep, how to read the numbers and what not to claim from them.
 
-```bash
-# Run a single config
-python sweep.py --config configs/my_sweep.json
-# Creates: results/<hardware>_<backend>_<name>.json
-#          results/<hardware>_<backend>_<name>.html
+## Limits
 
-# Or specify custom output paths
-python sweep.py --config configs/my_sweep.json --results results/custom.json --chart results/custom.html
-```
+- Results come from one RTX 3090, one llama.cpp build (11753) and Q4_K_M targets. Other cards, quants and builds will differ.
+- The prompts are short, and each reply is 256 or 512 tokens long. Long-context work is not covered.
+- Temperature 0 only. Sampling at higher temperatures lowers acceptance.
+- Power and VRAM come from `nvidia-smi`, so NVIDIA only.
 
-This will:
-1. Test each target model without a draft (baseline)
-2. Test each target + draft combination
-3. Save results incrementally to JSON (with hardware/backend metadata)
-4. Generate interactive charts in HTML
+## Star
 
-### Running Multiple Configs
+If this saved you a guessing session, a star helps other people find it.
 
-If you have several config files (e.g., one per target model size), you can run them all in sequence:
+## More from AmagiLabs
 
-```bash
-python sweep.py --config-dir configs/
-```
+[amagi-tokbench](https://github.com/amagilabs/amagi-tokbench) measures how fast a local LLM server runs: generation and prompt tok/s, time to first token and peak VRAM. [github.com/amagilabs](https://github.com/amagilabs) has the other small open source dev tools from the same lab.
 
-This finds all `*.json` files in the directory (excluding `example_*.json` templates), runs each sweep back-to-back, and generates separate results and charts for each. If one config fails, it skips to the next and reports a summary at the end.
+## Credit
 
-**Example output:**
-```
-============================================================
-  Sweep: 2 targets x 3 drafts = 8 runs
-============================================================
+Based on draftbench by Alex Ziskind (MIT), github.com/alexziskind1/draftbench
 
-[1/8] 72B Q8_0 (baseline)
-  Starting server ... ready
-  Benchmarking ... 5.93 tok/s
-  Server stopped
+The sweep loop, server launcher and config format started from draftbench. The reasoning-token fix, n-gram drafting, power and VRAM sampling, the per-prompt report, the recommendations and the tests are new. The `results/upstream/` files are draftbench's own published results, kept so `report` can read the old format.
 
-[2/8] 72B Q8_0 + 0.5B Q8_0
-  Starting server ... ready
-  Benchmarking ... 9.83 tok/s (acceptance: 57%)
-  Server stopped
+## License
 
-...
-
-=== Sweep complete ===
-Results saved to results.json
-Chart saved to chart.html
-```
-
-### 3. Generate Charts from Existing Results
-
-If you stopped a sweep early or want to regenerate charts:
-
-```bash
-python sweep.py --results results.json --chart chart.html --chart-only
-```
-
-### 4. View the Charts
-
-```bash
-open chart.html
-```
-
-## Understanding the Charts
-
-The generated HTML file contains three interactive charts:
-
-### 1. Throughput Comparison
-Bar chart showing tokens/second for each target model with:
-- Baseline (no draft)
-- Best draft from each size category (0.5B, 1.5B, 3B, 7B)
-
-### 2. Speedup vs Baseline
-Bar chart showing percentage improvement over baseline for each draft size.
-
-### 3. Full Results Heatmap
-Color-coded matrix showing speedup % for every target + draft combination:
-- **Green** = good speedup (60-80%+)
-- **Yellow** = moderate speedup (30-50%)
-- **Orange/Red** = minimal or negative impact
-
-Hover over any cell for details.
-
-## Key Insights
-
-### When Speculative Decoding Helps Most
-
-1. **Slow target models**: The slower your target, the more you gain
-   - 72B Q8_0 (6 tok/s baseline) → +80% with 3B draft
-   - 72B Q4_K_M (9.5 tok/s baseline) → +12% with 3B draft
-
-2. **Same model family**: Draft and target must share the same tokenizer
-   - Qwen 2.5 family: 0.5B through 72B all compatible
-   - Mixing families (e.g., Llama 3 + Llama 3.2) causes token translation overhead
-
-3. **Draft size sweet spot**:
-   - Too small (0.5B): ~57% acceptance rate, limited gains
-   - Sweet spot (1.5B-3B): ~68-70% acceptance, best throughput
-   - Too large (7B): ~72% acceptance but draft is too slow
-
-### Choosing a Draft Model
-
-| Target Speed | Recommended Draft | Expected Gain |
-|--------------|-------------------|---------------|
-| < 8 tok/s    | 3B Q4_K_M         | +60-80%       |
-| 8-15 tok/s   | 1.5B-3B Q4_K_M    | +10-30%       |
-| > 15 tok/s   | 0.5B-1.5B Q4_K_M  | +5-15%        |
-| > 30 tok/s   | Not recommended   | Overhead > gains |
-
-## Results Format
-
-Results are saved as JSON with full metadata:
-
-```json
-{
-  "timestamp": "2026-02-05T01:18:17.066992+00:00",
-  "name": "qwen25-72b",
-  "hardware": "rtx4090-24gb",
-  "backend": "llamacpp",
-  "model_family": "Qwen2.5",
-  "settings": { ... },
-  "results": [
-    {
-      "target": "72B Q8_0",
-      "draft": null,
-      "mean_tps": 5.93,
-      "median_tps": 6.05,
-      "mean_ttft": 0.901,
-      "mean_total_time": 87.34,
-      "acceptance_rate": null
-    },
-    {
-      "target": "72B Q8_0",
-      "draft": "3B Q4_K_M",
-      "mean_tps": 10.56,
-      "median_tps": 10.06,
-      "mean_ttft": 0.671,
-      "mean_total_time": 49.93,
-      "acceptance_rate": 0.6888
-    }
-  ]
-}
-```
-
-## File Structure
-
-```
-draftbench/
-├── bench.py          # Core benchmark logic
-├── server.py         # Server launcher (llama.cpp, LM Studio, vLLM)
-├── sweep.py          # Automated sweep + chart generation
-├── configs/          # Sweep configuration files
-│   └── example_sweep.json  # Template - copy and customize
-├── results/          # Benchmark results and charts (auto-generated)
-│   ├── *.json        # Raw results with metadata
-│   └── *.html        # Interactive Plotly visualizations
-└── README.md
-```
-
-## Troubleshooting
-
-### "Address already in use"
-Wait a few seconds between runs or change the port in your config.
-
-### Low acceptance rate (< 50%)
-Your draft and target models may have incompatible tokenizers. Use models from the same family.
-
-### Draft model slower than baseline
-Your target model is already fast enough that draft overhead hurts. Try a smaller draft or skip speculative decoding.
-
-### Out of memory
-Reduce `gpu_layers` or use more aggressive quantization (Q4_0 instead of Q8_0).
+MIT, see [LICENSE](LICENSE). Copyright (c) 2026 Alex, and Copyright (c) 2026 Amagisolutionsgroup, Inc. (AmagiLabs).
