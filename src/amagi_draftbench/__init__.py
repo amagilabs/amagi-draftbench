@@ -3,4 +3,4 @@
 Fork of draftbench by Alex Ziskind (MIT), github.com/alexziskind1/draftbench.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"

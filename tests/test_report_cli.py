@@ -3,7 +3,7 @@ import os
 
 import pytest
 
-from amagi_draftbench import cli, prompts, report
+from amagi_draftbench import __version__, cli, prompts, report
 
 UPSTREAM = os.path.join(os.path.dirname(__file__), "..", "results", "upstream")
 
@@ -189,7 +189,7 @@ def test_cli_help_and_version(capsys):
     assert cli.main([]) == 0
     with pytest.raises(SystemExit):
         cli.main(["--version"])
-    assert "amagi-draftbench 0.1.0" in capsys.readouterr().out
+    assert f"amagi-draftbench {__version__}" in capsys.readouterr().out
 
 
 def test_cli_recommend_bad_budgets(tmp_path, capsys):

@@ -74,12 +74,23 @@ def test_sampler_with_fake_smi(fake_smi):
     s = power.GpuSampler(fake_smi, interval_ms=50)
     assert s.snapshot() == (200.0, 6144.0, 61.0)
     s.start()
-    t0 = time.time()
-    time.sleep(1.0)
-    t1 = time.time()
-    s.stop()
-    assert len(s.samples) >= 3
+
+    def wait_for(cond, deadline=30.0):
+        # Poll instead of sleeping a fixed time: a loaded machine can take over a second to start Python.
+        end = time.time() + deadline
+        while not cond() and time.time() < end:
+            time.sleep(0.02)
+        return cond()
+
+    try:
+        assert wait_for(lambda: len(s.samples) >= 1), "fake nvidia-smi produced no sample within 30 s"
+        t0 = time.time()  # a sample before t0, so the window start is bracketed
+        assert wait_for(lambda: sum(1 for x in s.samples if x[0] > t0) >= 3), "fewer than 3 samples within 30 s"
+        t1 = time.time()
+    finally:
+        s.stop()
     w = s.window(t0, t1)
+    assert w["samples"] >= 3  # the window t0..t1 covers the samples it is checked on
     assert w["energy_j"] == pytest.approx(200.0 * (t1 - t0), rel=0.15)
 
 
